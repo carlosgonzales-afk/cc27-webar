@@ -2,6 +2,12 @@
 
 Open the page on a phone, allow the camera and point it at the CC27 marker. A 3D shoe stands on the marker, slowly turning. Tap the colour swatches to restyle it live. It works the same on iPhone and Android, because the tracking runs inside the web page and doesn't hand over to Apple's or Google's AR viewer.
 
+## Marker upright or flat
+
+The switch above the colours picks how the marker is placed:
+- **Upright** (default): the marker stands up, e.g. on an open laptop screen, a table card or a poster. The shoe stands on the table in front of it, so looking straight at the marker shows the shoe from the side. Tracking works best when you look at the marker straight on, so this gives the best side view.
+- **Flat**: the marker lies on the table and the shoe stands on top of it. Best seen from above. At low side angles the marker gets too squashed to track.
+
 ## Testing without printing
 
 Open `marker.html` (or `marker.png`) full-screen on a laptop, tablet or second phone. Turn the brightness up, avoid reflections, and keep the marker at least about 10 cm across. At the event the marker would be printed, for example on a placemat, coaster, table card or shoebox lid.

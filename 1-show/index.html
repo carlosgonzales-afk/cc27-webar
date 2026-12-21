@@ -26,6 +26,9 @@
   .swatches { display:flex; gap:14px; }
   .sw { width:52px; height:52px; border-radius:50%; border:3px solid #fff3; padding:0; box-shadow:0 2px 8px #0008; }
   .sw[aria-pressed="true"] { border-color:#fff; transform:scale(1.12); }
+  .mode { display:flex; border-radius:999px; background:#0008; padding:3px; }
+  .mode button { font-size:14px; padding:8px 16px; min-height:40px; background:none; color:var(--ink); }
+  .mode button[aria-pressed="true"] { background:var(--ink); color:#111; }
 </style>
 </head>
 <body>
@@ -33,7 +36,7 @@
 
 <div class="panel" id="start">
   <h1>Pick your<br>colourway</h1>
-  <p>Point your camera at the CC27 marker. A shoe appears on it. Tap the colours to restyle it.</p>
+  <p>Show the CC27 marker standing up (e.g. on an open laptop screen) and point your camera at it. A shoe appears on the table in front of it. Tap the colours to restyle it.</p>
   <button id="go">Start camera</button>
   <p>No marker to hand? Open <a href="marker.html">marker.html</a> on a laptop or second phone and point at the screen.</p>
   <p id="err" style="color:var(--accent)"></p>
@@ -41,6 +44,9 @@
 
 <div id="hint">Point at the CC27 marker</div>
 <div class="bar" id="bar">
+  <div class="mode" id="mode" role="group" aria-label="Marker position">
+    <button data-m="upright">Marker upright</button><button data-m="flat">Marker flat</button>
+  </div>
   <div id="name"></div>
   <div class="swatches" id="swatches"></div>
 </div>
@@ -143,6 +149,24 @@ function updateHolder(dt) {
   holder.matrixWorldNeedsUpdate = true;
 }
 
+/* ---- Marker flat or upright ----
+   flat: marker lies on the table, shoe stands on top of it (best seen from above).
+   upright: marker stands up (laptop screen, table card, poster), shoe stands on the table
+   in front of it, so looking straight at the marker shows the shoe from the side. */
+let stage, mode = 'upright';
+try { mode = localStorage.getItem('cc27-mode') || 'upright'; } catch (e) {}
+if (location.hash === '#flat' || location.hash === '#upright') mode = location.hash.slice(1);
+function setMode(m) {
+  mode = m;
+  try { localStorage.setItem('cc27-mode', m); } catch (e) {}
+  document.querySelectorAll('#mode button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m));
+  if (!stage) return;
+  if (m === 'flat') { stage.rotation.set(Math.PI / 2, 0, 0); stage.position.set(0, 0, 0); }
+  else { stage.rotation.set(0, 0, 0); stage.position.set(0, -0.55, 0.4); } // marker is 1 unit wide; floor just below its bottom edge
+}
+document.getElementById('mode').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); });
+setMode(mode);
+
 function tick() {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
   updateHolder(dt);
@@ -173,9 +197,9 @@ async function start() {
 
   anchor = mindar.addAnchor(0);
   scene.add(holder);
-  const stage = new THREE.Group();
-  stage.rotation.x = Math.PI / 2; // marker is flat (XY plane); stand the shoe up on it
+  stage = new THREE.Group();
   holder.add(stage);
+  setMode(mode);
   const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 40),
     new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
   shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.002; stage.add(shadow);
