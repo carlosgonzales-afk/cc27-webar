@@ -70,6 +70,8 @@ import { RoomEnvironment } from './lib/three/addons/environments/RoomEnvironment
 const PHONE_HEIGHT = 1.35;   // metres: how high we guess the phone is held above the floor
 const GUIDE_HEIGHT = 1.70;   // metres: her height
 const MIN_DIST = 1.2, MAX_DIST = 4.0, DEFAULT_DIST = 2.0;
+const FOLLOW_ANGLE = 35;     // degrees: if you look further away than this from her...
+const FOLLOW_DELAY = 0.8;    // ...for this many seconds, she glides back in front of you
 
 // What she says. Answers are made-up placeholders until the real agenda is known.
 // To change a line: edit the text here AND record a new audio/<id>.mp3.
@@ -188,7 +190,7 @@ const qTarget = new THREE.Quaternion();
 function updateCamera(dt) {
   if (haveSensor) qTarget.copy(qSensor);
   else qTarget.setFromEuler(new THREE.Euler(dragPitch, dragYaw, 0, 'YXZ'));
-  camera.quaternion.slerp(qTarget, 1 - Math.exp(-dt * 25));
+  camera.quaternion.slerp(qTarget, 1 - Math.exp(-dt * 12));   // smooth out sensor jitter
 }
 
 /* ---------- Where on the floor is the phone pointing? ---------- */
@@ -238,7 +240,7 @@ function startPlacing() {
 }
 async function place() {
   if (state !== 'placing') return;
-  state = 'placed';
+  state = 'placed'; glide = null; awayTime = 0;
   guide.position.copy(floorPoint()); reticle.visible = false; $('tip').style.display = 'none';
   await modelLoad;
   guide.visible = true; appear = 0.001;
@@ -246,6 +248,33 @@ async function place() {
 }
 // a tap on the camera view places her (not a drag on a laptop)
 addEventListener('click', e => { if (state === 'placing' && dragMoved < 8 && !e.target.closest('button')) place(); });
+
+/* ---------- Follow: keep her in front of you ----------
+   The phone only knows which way it points, not where it is, so she can't stay fixed
+   while you walk. Instead, when you look away from her for a moment, she glides back
+   in front of you at the same distance. */
+let awayTime = 0, glide = null;
+const fwd2 = new THREE.Vector3();
+function updateFollow(dt) {
+  camera.getWorldDirection(fwd2);
+  const camYaw = Math.atan2(fwd2.x, fwd2.z);
+  const herYaw = Math.atan2(guide.position.x, guide.position.z);
+  let diff = camYaw - herYaw; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+  if (!glide && Math.abs(diff) > THREE.MathUtils.degToRad(FOLLOW_ANGLE)) awayTime += dt; else awayTime = 0;
+  if (!glide && awayTime > FOLLOW_DELAY) {
+    const dist = Math.hypot(guide.position.x, guide.position.z);
+    glide = { from: guide.position.clone(), yaw0: herYaw, yaw1: camYaw, dist, t: 0 };
+    awayTime = 0;
+  }
+  if (glide) {
+    glide.t = Math.min(1, glide.t + dt / 0.9);
+    const e = glide.t < 0.5 ? 2 * glide.t * glide.t : 1 - Math.pow(-2 * glide.t + 2, 2) / 2;
+    let d = glide.yaw1 - glide.yaw0; d = Math.atan2(Math.sin(d), Math.cos(d));
+    const y = glide.yaw0 + d * e;
+    guide.position.set(Math.sin(y) * glide.dist, FLOOR_Y, Math.cos(y) * glide.dist);
+    if (glide.t >= 1) glide = null;
+  }
+}
 
 /* ---------- Loop ---------- */
 const clock = new THREE.Clock(), toCam = new THREE.Vector3();
@@ -256,6 +285,7 @@ function tick() {
     reticle.position.copy(floorPoint()).y += 0.01;
     ringMesh.scale.setScalar(1 + Math.sin(t * 4) * 0.06);
   }
+  if (guide.visible && state === 'placed' && !debug.noTurn) updateFollow(dt);
   if (guide.visible && !debug.noTurn) {
     // she always turns to face you
     toCam.set(-guide.position.x, 0, -guide.position.z);
