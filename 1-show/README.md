@@ -42,6 +42,6 @@ Upload the whole folder to an HTTPS host (e.g. GitHub Pages), then point a QR co
 
 ## Known limits
 
-- Hold-in-place tested with a simulated camera and simulated motion sensor; first marker version confirmed working on an iPhone/Android by the team.
+- Hold-in-place tested with a simulated camera and simulated motion sensor; the marker version itself was confirmed working on a real phone.
 - When the marker is lost, the shoe is held at its last position and counter-rotated using the phone's motion sensors, so it stays put when you turn or tilt the phone. It cannot follow you walking around (that needs world tracking, which free browser libraries do not offer on iPhone), so it drifts if you move a lot. Seeing the marker again re-locks it. On iPhone, allow "Motion & Orientation" access when asked.
 - Placeholder model is deliberately simple.
