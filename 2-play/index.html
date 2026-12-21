@@ -77,7 +77,7 @@ import * as THREE from 'three';
 /* ---------- Settings (easy to tweak) ---------- */
 const GAME_SECONDS  = 20;
 const RING_DIST     = 2.5;   // metres in front of the phone
-const RING_RADIUS   = 0.42;  // metres
+const RING_RADIUS   = 0.30;  // metres
 const RING_DROP     = 0.35;  // ring sits a little below the screen centre
 const BALL_RADIUS   = 0.13;
 const SPAWN_EVERY   = 0.55;  // seconds between balls at the start (gets faster)
@@ -181,7 +181,7 @@ function spawnBall(elapsed) {
   const yaw = cameraYaw() + THREE.MathUtils.degToRad((Math.random() * 2 - 1) * SPREAD_DEG);
   const dist = RING_DIST * (0.9 + Math.random() * 0.25);
   m.position.set(-Math.sin(yaw) * dist, 2.2 + Math.random() * 0.8, -Math.cos(yaw) * dist);
-  m.userData = { gold, vy: -(0.55 + elapsed * 0.035 + Math.random() * 0.25), spin: Math.random() * 4 - 2, caught: 0 };
+  m.userData = { gold, vy: -(0.8 + elapsed * 0.05 + Math.random() * 0.35), spin: Math.random() * 4 - 2, caught: 0 };
   scene.add(m); balls.push(m);
 }
 
