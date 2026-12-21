@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>CC27 catch game</title>
+<style>
+  :root { --ink:#f4f4f4; --bg:#111; --accent:#ff5a1f; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font:16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow:hidden;
+    -webkit-user-select:none; user-select:none; touch-action:none; }
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; background:linear-gradient(#2a3a55, #111); }
+  #gl { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  .panel { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:18px; padding:24px; text-align:center; background:var(--bg); z-index:20; }
+  .panel.see { background:#000b; }
+  .panel h1 { font-size:44px; line-height:1.05; margin:0; }
+  .panel p { max-width:32ch; margin:0; opacity:.85; }
+  .big { font-size:72px; font-weight:800; line-height:1; }
+  button { font:inherit; font-weight:700; font-size:18px; border:0; border-radius:999px; padding:14px 32px;
+    min-height:48px; background:var(--accent); color:#111; cursor:pointer; }
+  button:focus-visible { outline:3px solid #fff; outline-offset:3px; }
+  .hud { position:fixed; left:0; right:0; top:max(14px, env(safe-area-inset-top)); z-index:10; display:none;
+    justify-content:space-between; padding:0 18px; font-weight:800; text-shadow:0 2px 6px #000; pointer-events:none; }
+  .hud div { font-size:15px; opacity:.85; font-weight:600; }
+  .hud b { display:block; font-size:44px; line-height:1; font-variant-numeric:tabular-nums; }
+  .hud .time.low b { color:var(--accent); }
+  #count { position:fixed; inset:0; z-index:15; display:none; align-items:center; justify-content:center;
+    font-size:120px; font-weight:900; text-shadow:0 4px 16px #000; pointer-events:none; }
+  .edge { position:fixed; top:20%; bottom:20%; width:56px; z-index:9; opacity:0; pointer-events:none;
+    display:flex; align-items:center; justify-content:center; font-size:40px; font-weight:900; text-shadow:0 2px 6px #000;
+    transition:opacity .2s; }
+  #edgeL { left:0; background:linear-gradient(90deg, #ff5a1f88, #0000); }
+  #edgeR { right:0; background:linear-gradient(270deg, #ff5a1f88, #0000); }
+  .pop { position:fixed; z-index:12; font-weight:900; font-size:34px; pointer-events:none; text-shadow:0 2px 6px #000;
+    transform:translate(-50%, -50%); animation:pop .7s ease-out forwards; }
+  @keyframes pop { to { transform:translate(-50%, -160%); opacity:0; } }
+  #tip { position:fixed; left:0; right:0; bottom:max(20px, env(safe-area-inset-bottom)); z-index:10; text-align:center;
+    font-weight:600; text-shadow:0 1px 4px #000; display:none; padding:0 16px; pointer-events:none; }
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="gl"></canvas>
+
+<div class="panel" id="start">
+  <h1>Catch the<br>balls</h1>
+  <p>Balls fall from the sky all around you. Move your phone to get them inside the ring. You have 20 seconds.</p>
+  <p>Stand where you can turn around safely. No marker needed.</p>
+  <button id="go">Play</button>
+  <p id="err" style="color:var(--accent)"></p>
+</div>
+
+<div class="panel see" id="end" style="display:none">
+  <p>Time's up! You caught</p>
+  <div class="big" id="final">0</div>
+  <p id="best"></p>
+  <button id="again">Play again</button>
+</div>
+
+<div class="hud" id="hud">
+  <div>Score<b id="score">0</b></div>
+  <div class="time" id="timeBox" style="text-align:right">Time<b id="time">20</b></div>
+</div>
+<div id="count"></div>
+<div class="edge" id="edgeL">‹</div>
+<div class="edge" id="edgeR">›</div>
+<div id="tip">Turn and tilt your phone to catch them</div>
+
+<script type="importmap">
+{ "imports": { "three": "./lib/three/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+/* ---------- Settings (easy to tweak) ---------- */
+const GAME_SECONDS  = 20;
+const RING_DIST     = 2.5;   // metres in front of the phone
+const RING_RADIUS   = 0.42;  // metres
+const RING_DROP     = 0.35;  // ring sits a little below the screen centre
+const BALL_RADIUS   = 0.13;
+const SPAWN_EVERY   = 0.55;  // seconds between balls at the start (gets faster)
+const SPREAD_DEG    = 60;    // balls appear up to this far left/right of where you face
+const GOLD_CHANCE   = 0.12;  // gold balls are worth 3
+const COLOURS       = [0xffffff, 0xff5a1f, 0x2f8cff, 0x3ddc84];
+
+const $ = id => document.getElementById(id);
+
+/* ---------- three.js scene ---------- */
+const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), alpha: true, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(62, 1, 0.05, 50);   // close to a phone's main camera in portrait
+scene.add(camera);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.8); sun.position.set(1, 3, 2); scene.add(sun);
+
+// The ring is fixed to the phone, so it moves when you move the phone
+const ringMat = new THREE.MeshStandardMaterial({ color: 0xff5a1f, emissive: 0xff5a1f, emissiveIntensity: 0.35,
+  metalness: 0.2, roughness: 0.35 });
+const ring = new THREE.Mesh(new THREE.TorusGeometry(RING_RADIUS, 0.035, 20, 72), ringMat);
+const ringFill = new THREE.Mesh(new THREE.CircleGeometry(RING_RADIUS, 72),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.08, depthWrite: false }));
+const ringGroup = new THREE.Group();
+ringGroup.add(ring, ringFill);
+ringGroup.position.set(0, -RING_DROP, -RING_DIST);
+camera.add(ringGroup);
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  // keep roughly the same horizontal view in landscape
+  camera.fov = w > h ? 45 : 62;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+/* ---------- Phone motion -> camera direction ---------- */
+// Same maths as three.js DeviceOrientationControls (used in 1. Show)
+const qSensor = new THREE.Quaternion();
+let haveSensor = false;
+const zee = new THREE.Vector3(0, 0, 1), eul = new THREE.Euler(), q0 = new THREE.Quaternion();
+const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+addEventListener('deviceorientation', e => {
+  if (e.alpha == null) return;
+  haveSensor = true;
+  const d = THREE.MathUtils.DEG2RAD;
+  const orient = (screen.orientation?.angle ?? window.orientation ?? 0) * d;
+  eul.set(e.beta * d, e.alpha * d, -e.gamma * d, 'YXZ');
+  qSensor.setFromEuler(eul).multiply(q1).multiply(q0.setFromAxisAngle(zee, -orient));
+});
+
+// No motion sensor (laptop): drag to look around, so the game can still be tried
+let dragYaw = 0, dragPitch = 0, dragging = null;
+addEventListener('pointerdown', e => { if (!haveSensor) dragging = { x: e.clientX, y: e.clientY }; });
+addEventListener('pointerup', () => dragging = null);
+addEventListener('pointermove', e => {
+  if (!dragging || haveSensor) return;
+  dragYaw   += (e.clientX - dragging.x) * 0.004;
+  dragPitch += (e.clientY - dragging.y) * 0.004;
+  dragPitch = THREE.MathUtils.clamp(dragPitch, -1.2, 1.2);
+  dragging = { x: e.clientX, y: e.clientY };
+});
+
+const qTarget = new THREE.Quaternion();
+function updateCamera(dt) {
+  if (haveSensor) qTarget.copy(qSensor);
+  else qTarget.setFromEuler(new THREE.Euler(dragPitch, dragYaw, 0, 'YXZ'));
+  camera.quaternion.slerp(qTarget, 1 - Math.exp(-dt * 25));   // light smoothing of sensor jitter
+}
+
+/* ---------- Sound (tiny beeps, no files) ---------- */
+let audio;
+function beep(freq, len = 0.08, vol = 0.15) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.frequency.value = freq; o.type = 'triangle';
+  g.gain.setValueAtTime(vol, audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + len);
+  o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + len);
+}
+
+/* ---------- Balls ---------- */
+const ballGeo = new THREE.SphereGeometry(BALL_RADIUS, 28, 18);
+const goldMat = new THREE.MeshStandardMaterial({ color: 0xffc02e, emissive: 0x664400, metalness: 0.7, roughness: 0.25 });
+const ballMats = COLOURS.map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.45 }));
+let balls = [];
+
+const fwd = new THREE.Vector3();
+function cameraYaw() {
+  camera.getWorldDirection(fwd);
+  return Math.atan2(-fwd.x, -fwd.z);   // 0 = looking along -Z
+}
+
+function spawnBall(elapsed) {
+  const gold = Math.random() < GOLD_CHANCE;
+  const m = new THREE.Mesh(ballGeo, gold ? goldMat : ballMats[(Math.random() * ballMats.length) | 0]);
+  const yaw = cameraYaw() + THREE.MathUtils.degToRad((Math.random() * 2 - 1) * SPREAD_DEG);
+  const dist = RING_DIST * (0.9 + Math.random() * 0.25);
+  m.position.set(-Math.sin(yaw) * dist, 2.2 + Math.random() * 0.8, -Math.cos(yaw) * dist);
+  m.userData = { gold, vy: -(0.55 + elapsed * 0.035 + Math.random() * 0.25), spin: Math.random() * 4 - 2, caught: 0 };
+  scene.add(m); balls.push(m);
+}
+
+const local = new THREE.Vector3(), screenPos = new THREE.Vector3();
+function insideRing(ball) {
+  // where the ball sits in the phone's view, scaled onto the ring's distance
+  local.copy(ball.position); camera.worldToLocal(local);
+  if (local.z > -0.3) return false;                       // behind or beside you
+  const k = -RING_DIST / local.z;
+  const dx = local.x * k, dy = local.y * k + RING_DROP;
+  return Math.hypot(dx, dy) < RING_RADIUS * 0.85;
+}
+
+function popText(ball, text) {
+  screenPos.copy(ball.position).project(camera);
+  const el = document.createElement('div');
+  el.className = 'pop'; el.textContent = text;
+  el.style.left = (screenPos.x * 0.5 + 0.5) * innerWidth + 'px';
+  el.style.top = (-screenPos.y * 0.5 + 0.5) * innerHeight + 'px';
+  if (ball.userData.gold) el.style.color = '#ffc02e';
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 750);
+}
+
+/* ---------- Game loop ---------- */
+let state = 'menu', score = 0, timeLeft = GAME_SECONDS, elapsed = 0, spawnTimer = 0, ringPulse = 0;
+let best = +(localStorage.getItem('cc27-catch-best') || 0);
+const clock = new THREE.Clock();
+
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  updateCamera(dt);
+
+  if (state === 'playing') {
+    elapsed += dt; timeLeft = Math.max(0, GAME_SECONDS - elapsed);
+    $('time').textContent = Math.ceil(timeLeft);
+    $('timeBox').classList.toggle('low', timeLeft <= 5);
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) { spawnBall(elapsed); spawnTimer = SPAWN_EVERY * (1 - elapsed / GAME_SECONDS * 0.4); }
+    if (timeLeft <= 0) endGame();
+  }
+
+  let left = 0, right = 0;
+  balls = balls.filter(b => {
+    const u = b.userData;
+    if (u.caught) {                       // quick shrink after a catch
+      u.caught += dt * 5; b.scale.setScalar(Math.max(0.01, 1 + u.caught * 0.6 - u.caught * u.caught));
+      if (u.caught > 1.4) { scene.remove(b); return false; }
+      return true;
+    }
+    b.position.y += u.vy * dt;
+    b.rotation.x += u.spin * dt;
+    if (state === 'playing' && insideRing(b)) {
+      u.caught = 0.001;
+      const pts = u.gold ? 3 : 1;
+      score += pts; $('score').textContent = score;
+      popText(b, '+' + pts); ringPulse = 1; beep(u.gold ? 1320 : 880);
+      return true;
+    }
+    if (b.position.y < -2.5) { scene.remove(b); return false; }
+    // off-screen hints: is this ball to your left or right?
+    local.copy(b.position); camera.worldToLocal(local);
+    const ang = Math.atan2(local.x, -local.z);
+    if (ang < -0.45) left++; else if (ang > 0.45) right++;
+    return true;
+  });
+  const showEdges = state === 'playing';
+  $('edgeL').style.opacity = showEdges && left ? 1 : 0;
+  $('edgeR').style.opacity = showEdges && right ? 1 : 0;
+
+  ringPulse = Math.max(0, ringPulse - dt * 4);
+  ringGroup.scale.setScalar(1 + ringPulse * 0.15);
+  ringMat.emissiveIntensity = 0.35 + ringPulse * 1.2;
+
+  renderer.render(scene, camera);
+}
+
+function clearBalls() { balls.forEach(b => scene.remove(b)); balls = []; }
+
+function countdown() {
+  state = 'countdown'; clearBalls();
+  score = 0; elapsed = 0; timeLeft = GAME_SECONDS; spawnTimer = 0;
+  $('score').textContent = 0; $('time').textContent = GAME_SECONDS; $('timeBox').classList.remove('low');
+  $('hud').style.display = 'flex'; $('tip').style.display = 'block';
+  const c = $('count'); c.style.display = 'flex';
+  let n = 3; c.textContent = n; beep(520);
+  const iv = setInterval(() => {
+    n--;
+    if (n > 0) { c.textContent = n; beep(520); return; }
+    clearInterval(iv); c.textContent = 'Go!'; beep(1040, 0.15);
+    setTimeout(() => { c.style.display = 'none'; $('tip').style.display = 'none'; }, 600);
+    state = 'playing';
+  }, 800);
+}
+
+function endGame() {
+  state = 'over'; beep(440, 0.3, 0.2);
+  if (score > best) { best = score; localStorage.setItem('cc27-catch-best', best); }
+  $('final').textContent = score;
+  $('best').textContent = 'Best on this phone: ' + best;
+  $('end').style.display = 'flex';
+}
+
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment',
+      width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    $('cam').srcObject = stream; await $('cam').play();
+  } catch (e) {
+    console.warn('No camera, playing without it', e);   // still playable on a laptop
+  }
+}
+
+$('go').addEventListener('click', async () => {
+  $('go').disabled = true; $('go').textContent = 'Starting…';
+  // iPhone needs an explicit OK for motion sensors, asked straight from the tap
+  const perm = (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission)
+    ? DeviceOrientationEvent.requestPermission().catch(() => 'denied') : Promise.resolve('granted');
+  try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch {}
+  const [p] = await Promise.all([perm, startCamera()]);
+  if (p !== 'granted') $('err').textContent = 'Motion sensors were not allowed, so drag to look around instead.';
+  $('start').style.display = 'none';
+  renderer.setAnimationLoop(tick);
+  countdown();
+});
+$('again').addEventListener('click', () => { $('end').style.display = 'none'; countdown(); });
+
+window.__game = { get state() { return state; }, get score() { return score; }, get balls() { return balls.length; },
+  get timeLeft() { return timeLeft; }, tick, spawnBall, camera, setLook(y, p) { dragYaw = y; dragPitch = p; } };
+</script>
+</body>
+</html>
