@@ -42,6 +42,6 @@ Upload the whole folder to an HTTPS host (e.g. GitHub Pages), then point a QR co
 
 ## Known limits
 
-- Tested only with a simulated camera, not yet on a real phone.
-- The shoe is tied to the marker: if the marker leaves the view, the shoe disappears until it is found again.
+- Hold-in-place tested with a simulated camera and simulated motion sensor; first marker version confirmed working on an iPhone/Android by the team.
+- When the marker is lost, the shoe is held at its last position and counter-rotated using the phone's motion sensors, so it stays put when you turn or tilt the phone. It cannot follow you walking around (that needs world tracking, which free browser libraries do not offer on iPhone), so it drifts if you move a lot. Seeing the marker again re-locks it. On iPhone, allow "Motion & Orientation" access when asked.
 - Placeholder model is deliberately simple.

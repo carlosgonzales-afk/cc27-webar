@@ -93,14 +93,73 @@ $('swatches').innerHTML = COLOURWAYS.map((c, i) =>
   `<button class="sw" data-i="${i}" aria-label="${c.name}" style="background:${c.dot}"></button>`).join('');
 $('swatches').addEventListener('click', e => { const b = e.target.closest('.sw'); if (b) applyColourway(+b.dataset.i); });
 
+/* ---- Hold the shoe in place when the marker is lost ----
+   While the marker is visible, MindAR gives the shoe's pose every frame. When it is lost,
+   we keep the last pose and counter-rotate it with the phone's motion sensors, so the shoe
+   stays put when you turn or tilt the phone. It cannot follow you walking (that needs
+   world tracking), so it drifts if you move a lot; seeing the marker again re-locks it. */
+const holder = new THREE.Group(); holder.matrixAutoUpdate = false; holder.visible = false;
+const lastPose = new THREE.Matrix4();          // last pose seen while tracking (camera space)
+const qAtLast = new THREE.Quaternion();        // phone orientation at that moment
+const qNow = new THREE.Quaternion();
+let tracking = false, seen = false, relock = 1, haveSensor = false;
+let anchor;
+
+// device orientation -> camera orientation (same maths as three.js DeviceOrientationControls)
+const zee = new THREE.Vector3(0, 0, 1), eul = new THREE.Euler(), q0 = new THREE.Quaternion();
+const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+addEventListener('deviceorientation', e => {
+  if (e.alpha == null) return;
+  haveSensor = true;
+  const d = THREE.MathUtils.DEG2RAD;
+  const orient = (screen.orientation?.angle ?? window.orientation ?? 0) * d;
+  eul.set(e.beta * d, e.alpha * d, -e.gamma * d, 'YXZ');
+  qNow.setFromEuler(eul).multiply(q1).multiply(q0.setFromAxisAngle(zee, -orient));
+});
+
+const tmpM = new THREE.Matrix4(), rot = new THREE.Matrix4(), qRel = new THREE.Quaternion();
+const pA = new THREE.Vector3(), qA = new THREE.Quaternion(), sA = new THREE.Vector3();
+const pB = new THREE.Vector3(), qB = new THREE.Quaternion(), sB = new THREE.Vector3();
+
+function updateHolder(dt) {
+  if (!seen) return;
+  if (tracking) {
+    lastPose.copy(anchor.group.matrix);
+    qAtLast.copy(qNow);
+    tmpM.copy(lastPose);
+  } else {
+    // camera rotated by qRel since we last saw the marker: apply the inverse to the shoe
+    qRel.copy(qNow).invert().multiply(qAtLast);
+    tmpM.copy(rot.makeRotationFromQuaternion(qRel)).multiply(lastPose);
+  }
+  if (relock < 1) {
+    // ease from the held pose to the tracked pose instead of snapping
+    relock = Math.min(1, relock + dt / 0.35);
+    holder.matrix.decompose(pA, qA, sA); tmpM.decompose(pB, qB, sB);
+    const k = relock < 1 ? 0.25 : 1;
+    pA.lerp(pB, k); qA.slerp(qB, k); sA.lerp(sB, k);
+    holder.matrix.compose(pA, qA, sA);
+  } else holder.matrix.copy(tmpM);
+  holder.matrixWorldNeedsUpdate = true;
+}
+
 function tick() {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  updateHolder(dt);
   if (model) {
     flash = Math.max(0, flash - dt * 3);
     model.rotation.y = t * 0.5;
     model.position.y = 0.02 + Math.sin(t * 2) * 0.015 + Math.sin((1 - flash) * Math.PI) * flash * 0.15;
   }
   renderer.render(scene, camera);
+}
+
+async function askSensorPermission() {
+  // iPhone needs an explicit OK for motion sensors; must be called straight from the tap
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission)
+      await DeviceOrientationEvent.requestPermission();
+  } catch (e) { console.warn('Motion sensors not allowed', e); }
 }
 
 async function start() {
@@ -112,10 +171,11 @@ async function start() {
   scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.5));
   const sun = new THREE.DirectionalLight(0xffffff, 1.7); sun.position.set(0.5, 1, 1); scene.add(sun);
 
-  const anchor = mindar.addAnchor(0);
+  anchor = mindar.addAnchor(0);
+  scene.add(holder);
   const stage = new THREE.Group();
   stage.rotation.x = Math.PI / 2; // marker is flat (XY plane); stand the shoe up on it
-  anchor.group.add(stage);
+  holder.add(stage);
   const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 40),
     new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
   shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.002; stage.add(shadow);
@@ -125,8 +185,16 @@ async function start() {
   model = fitModel(gltf.scene); stage.add(model);
   applyColourway(0); flash = 0;
 
-  anchor.onTargetFound = () => { $('hint').style.display = 'none'; };
-  anchor.onTargetLost = () => { $('hint').textContent = 'Marker lost, point back at it'; $('hint').style.display = 'block'; };
+  anchor.onTargetFound = () => {
+    if (seen) relock = 0;           // coming back from "held": ease in
+    tracking = true; seen = true; holder.visible = true;
+    $('hint').style.display = 'none';
+  };
+  anchor.onTargetLost = () => {
+    tracking = false;
+    $('hint').textContent = haveSensor ? 'Shoe held in place. Point at the marker to re-lock.' : 'Marker lost, point back at it';
+    $('hint').style.display = 'block';
+  };
 
   await mindar.start();
   $('start').style.display = 'none';
@@ -135,12 +203,16 @@ async function start() {
   renderer.setAnimationLoop(tick);
 }
 
-$('go').addEventListener('click', () => start().catch(e => {
-  console.error(e);
-  $('err').textContent = 'Could not start: ' + (e.message || e) + '. Check camera permission and that the page is on HTTPS.';
-  $('go').disabled = false; $('go').textContent = 'Try again';
-}));
-window.__poc = { get materials() { return Object.keys(materials); } };
+$('go').addEventListener('click', () => {
+  const perm = askSensorPermission();   // start the iOS prompt inside the tap
+  perm.then(start).catch(e => {
+    console.error(e);
+    $('err').textContent = 'Could not start: ' + (e.message || e) + '. Check camera permission and that the page is on HTTPS.';
+    $('go').disabled = false; $('go').textContent = 'Try again';
+  });
+});
+window.__poc = { get materials() { return Object.keys(materials); }, get tracking() { return tracking; },
+  get held() { return seen && !tracking && holder.visible; } };
 </script>
 </body>
 </html>
