@@ -23,7 +23,7 @@ It works the same on iPhone and Android. iPhone asks for "motion and orientation
 
 ## Changing what she says
 
-The questions and answers are at the top of the script in `index.html` (`GREETING` and `QUESTIONS`). The answers are made-up placeholders. To change one, edit the text there and record a new MP3 with the same name in `audio/` (e.g. `audio/lunch.mp3`).
+The questions and answers are at the top of the script in `index.html` (`GREETING` and `QUESTIONS`). The answers are made-up placeholders. To change one, edit the text there and record a new MP3 with the same name in `audio/` (e.g. `audio/lunch.mp3`), then add 1 to `AUDIO_VERSION` so phones fetch the new clip instead of a cached one.
 
 ## The model
 
