@@ -17,6 +17,10 @@
   #modes { display:flex; gap:8px; }
   #modes button { font-size:14px; padding:10px 14px; min-height:44px; border-radius:12px; background:#ffffff1f; color:#fff; }
   #modes button[aria-pressed="true"] { background:#fff; color:#111; }
+  #sizeRow { justify-content:flex-end; } #sizeRow .small { flex:0 0 auto; min-width:84px; }
+  #modes[hidden] { display:none; }
+  #bar { width:180px; height:6px; margin:10px auto 0; border-radius:3px; background:#fff5; overflow:hidden; display:none; }
+  #bar i { display:block; height:100%; width:0; background:var(--accent); }
   #qs[hidden] { display:none; }
   .panel p.legal { font-size:12px; opacity:.65; max-width:44ch; } .legal a { color:inherit; }
   .panel { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
@@ -47,13 +51,14 @@
 <body>
 <canvas id="gl"></canvas>
 
+<div id="ui">   <!-- everything on top of the camera picture; Android's built-in AR shows this as its overlay -->
 <div class="panel" id="start">
   <h1>Walk around<br>your guide</h1>
   <p>She stays where you put her. Walk up to her, and all the way round.</p>
   <p>Turn your sound up. Use a bright room with some clear floor.</p>
   <div id="modes" role="group" aria-label="Tracking mode">
-    <button data-m="responsive">A: quick start</button>
-    <button data-m="absolute">B: measured size</button>
+    <button data-m="browser">A: any phone</button>
+    <button data-m="native">B: Google AR</button>
   </div>
   <button class="main" id="go" disabled>Loading…</button>
   <p id="err" style="color:var(--accent)"></p>
@@ -62,14 +67,19 @@
 
 <div id="caption"><b>Guide</b><span id="capText"></span></div>
 <div id="chip"></div>
-<div id="tip"></div>
+<div id="tip"><span id="tipText"></span><div id="bar"><i></i></div></div>
 <div id="menu">
   <div id="qs" hidden></div>
+  <div class="row" id="sizeRow">
+    <button class="small" id="smaller">Smaller</button>
+    <button class="small" id="bigger">Bigger</button>
+  </div>
   <div class="row">
     <button class="small" id="ask" aria-expanded="false" aria-controls="qs">Ask her</button>
     <button class="small" id="move">Move her</button>
     <button class="small" id="hello">Say hello</button>
   </div>
+</div>
 </div>
 <audio id="voice" playsinline preload="auto"></audio>
 
@@ -85,7 +95,7 @@ window.THREE = THREE;   // the 8th Wall engine looks for it here
 
 /* ---------- Settings (easy to tweak) ---------- */
 const ASSETS = '../3-floor/';   // same model and voice clips as the live 3. Floor demo
-const PHONE_HEIGHT = 1.40;      // metres: mode A only, how high we guess the phone is held at the start
+const PHONE_HEIGHT = 1.40;      // metres: mode A only, how high we guess the phone is held while finding the floor
 const GUIDE_HEIGHT = 1.70;      // metres: her height
 const MIN_DIST = 1.0, MAX_DIST = 6.0;
 
@@ -103,15 +113,19 @@ const $ = id => document.getElementById(id);
 const AUDIO_VERSION = 2;
 
 /* ---------- Tracking mode ----------
-   responsive (A): starts straight away, but her size depends on the PHONE_HEIGHT guess.
-   absolute   (B): the engine measures the room in real metres. You first move the phone forwards and back. */
-let mode = new URLSearchParams(location.search).get('mode') === 'absolute' ? 'absolute' : 'responsive';
+   browser (A): 8th Wall engine, runs in the web page on iPhone and Android. It cannot measure real
+                metres, so we find the floor from the points it tracks and size her from PHONE_HEIGHT.
+   native  (B): Google's AR built into Chrome on Android (WebXR + ARCore). Real metres, real floor.
+                iPhone browsers don't offer it, so the choice only shows where it works. */
+let mode = 'browser';
 const showMode = () => document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === mode));
-$('modes').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { mode = b.dataset.m; showMode(); } });
-showMode();
+const setMode = m => { mode = m; showMode(); enableStart(); };
+$('modes').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); });
+$('modes').hidden = true; showMode();
+navigator.xr?.isSessionSupported('immersive-ar').then(ok => { $('modes').hidden = !ok; }).catch(() => {});
 
 /* ---------- Scene content (the engine creates the renderer, scene and camera) ---------- */
-let renderer, scene, camera;
+let renderer, scene, camera, userSize = 1;
 function radialTexture(stops) {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
@@ -180,38 +194,88 @@ for (const line of QUESTIONS) {
 $('hello').addEventListener('click', e => { e.stopPropagation(); say(GREETING); });
 $('move').addEventListener('click', e => { e.stopPropagation(); startPlacing(); });
 
+/* ---------- Finding the floor (mode A) ----------
+   The engine tracks points in the room but doesn't know which are the floor, or how big a metre is.
+   If her feet are above or below the real floor she seems to slide when you walk, so this matters most.
+   While you point down, we look for the height where most tracked points line up: that is the floor. */
+let floorY = 0, metre = 1, points = [], floorGuesses = [], downSince = 0, settled = false;
+const lookDir = new THREE.Vector3(), toPt = new THREE.Vector3();
+function findFloor() {
+  camera.getWorldDirection(lookDir);
+  const down = -lookDir.y;                                  // 0 = level, 1 = straight down
+  const now = performance.now();
+  if (down < 0.35 || down > 0.95) { downSince = 0; floorGuesses = []; return 0; }
+  if (!downSince) downSince = now;
+  if (!settled) {                                           // start measuring afresh from a view of the floor
+    if (now - downSince < 400) return 0;
+    settled = true; floorGuesses = []; XR8.XrController.recenter(); return 0;
+  }
+  const h = camera.position.y, ys = [];
+  for (const { position: p } of points) {
+    toPt.set(p.x, p.y, p.z).sub(camera.position);
+    if (toPt.y < -0.3 * h && toPt.angleTo(lookDir) < 0.6) ys.push(p.y);
+  }
+  if (ys.length < 12) return floorGuesses.length / FLOOR_FRAMES;
+  const band = 0.04 * h; let best = 0, bestY = 0;
+  for (const y of ys) {
+    const near = ys.filter(v => Math.abs(v - y) < band);
+    if (near.length > best) { best = near.length; bestY = near.reduce((a, b) => a + b) / best; }
+  }
+  if (best < 10 || best < ys.length * 0.35) return floorGuesses.length / FLOOR_FRAMES;
+  floorGuesses.push(bestY); if (floorGuesses.length > FLOOR_FRAMES) floorGuesses.shift();
+  if (floorGuesses.length === FLOOR_FRAMES) {
+    const sorted = [...floorGuesses].sort((a, b) => a - b), mid = sorted[FLOOR_FRAMES >> 1];
+    if (sorted[FLOOR_FRAMES - 3] - sorted[2] < 0.08 * h) {
+      floorY = mid; metre = (camera.position.y - floorY) / PHONE_HEIGHT; return 1;
+    }
+  }
+  return Math.min(0.95, floorGuesses.length / FLOOR_FRAMES);
+}
+const FLOOR_FRAMES = 25;
+
 /* ---------- Placing ----------
-   The floor is y = 0 and the engine moves the camera, so once she is placed we never touch
-   her position or direction again. That is what lets people walk up to her and round her. */
-let state = 'menu', tracking = 'LIMITED', reason = 'INITIALIZING', waitingSince = 0;
+   Once she is placed we never turn her or make her follow. The tracking moves the camera instead,
+   and that is what lets people walk up to her and round her. */
+let state = 'menu', tracking = 'LIMITED', reason = 'INITIALIZING', waitingSince = 0, nativeHit = null, anchor = null;
 const ready = () => tracking === 'NORMAL';
-const tip = t => { $('tip').textContent = t; $('tip').style.display = t ? 'block' : 'none'; };
+const tip = (t, progress = -1) => {
+  $('tipText').textContent = t; $('tip').style.display = t ? 'block' : 'none';
+  $('bar').style.display = progress >= 0 ? 'block' : 'none'; $('bar').firstChild.style.width = progress * 100 + '%';
+};
 
 function startPlacing() {
-  state = 'placing'; waitingSince = performance.now(); voice.pause(); speaking = null;
-  guide.visible = false;
+  state = mode === 'browser' ? 'floor' : 'placing';
+  waitingSince = performance.now(); voice.pause(); speaking = null;
+  floorGuesses = []; settled = false; downSince = 0;
+  guide.visible = reticle.visible = false; anchor?.delete?.(); anchor = null;
   $('menu').style.display = 'none'; $('caption').style.display = 'none';
 }
 const dir = new THREE.Vector3(), hit = new THREE.Vector3();
 function floorPoint() {   // where the middle of the screen meets the floor
+  if (mode === 'native') return nativeHit && hit.setFromMatrixPosition(nativeHit.matrix);
   camera.getWorldDirection(dir);
-  const flat = Math.hypot(dir.x, dir.z) || 1e-6;
-  let dist = dir.y < -0.05 ? -camera.position.y / dir.y * flat : MAX_DIST;
-  dist = THREE.MathUtils.clamp(dist, MIN_DIST, MAX_DIST);
-  return hit.set(camera.position.x + dir.x / flat * dist, 0, camera.position.z + dir.z / flat * dist);
+  const flat = Math.hypot(dir.x, dir.z) || 1e-6, h = camera.position.y - floorY;
+  let dist = dir.y < -0.05 ? h / -dir.y * flat : MAX_DIST * metre;
+  dist = THREE.MathUtils.clamp(dist, MIN_DIST * metre, MAX_DIST * metre);
+  return hit.set(camera.position.x + dir.x / flat * dist, floorY, camera.position.z + dir.z / flat * dist);
 }
+const sizeHer = () => guide.scale.setScalar(metre * userSize);
 async function place() {
   if (state !== 'placing' || !ready()) return;
+  const at = floorPoint(); if (!at) return;
   state = 'placed'; reticle.visible = false; tip('');
-  guide.position.copy(floorPoint());
-  guide.rotation.y = Math.atan2(camera.position.x - guide.position.x, camera.position.z - guide.position.z);   // faces you once, then stays
+  guide.position.copy(at); sizeHer();
+  guide.rotation.y = Math.atan2(camera.position.x - at.x, camera.position.z - at.z);   // faces you once, then stays
+  if (nativeHit?.result.createAnchor) nativeHit.result.createAnchor().then(a => { if (state === 'placed') anchor = a; else a.delete(); }).catch(() => {});
   say(GREETING);   // straight from the tap, so phones allow the sound
   await modelLoad;
   if (state !== 'placed') return;
   if (!current) play(TALK);
   guide.visible = true;
 }
-addEventListener('click', e => { if (state === 'placing' && !e.target.closest('button, .panel')) place(); });
+addEventListener('click', e => { if (mode === 'browser' && state === 'placing' && !e.target.closest('button, .panel')) place(); });
+$('smaller').addEventListener('click', e => { e.stopPropagation(); userSize = Math.max(0.6, userSize - 0.04); sizeHer(); });
+$('bigger').addEventListener('click', e => { e.stopPropagation(); userSize = Math.min(1.6, userSize + 0.04); sizeHer(); });
 
 // Questions stay folded away, so they don't cover her while you walk round
 const showQs = on => { $('qs').hidden = !on; $('ask').setAttribute('aria-expanded', on); };
@@ -222,44 +286,84 @@ $('qs').addEventListener('click', () => showQs(false), true);   // capture: the 
 const clock = new THREE.Clock();
 function update() {
   const dt = Math.min(clock.getDelta(), 0.1);
+  if (state === 'floor') {
+    const done = ready() ? findFloor() : 0, slow = performance.now() - waitingSince > 12000;
+    if (done === 1) state = 'placing';
+    else tip(!downSince ? 'Point your phone down at the floor, about two steps ahead'
+      : slow ? 'Still looking for the floor. Try a spot with some pattern, or the edge of a rug'
+      : 'Finding the floor. Slowly move your phone left and right', done);
+  }
   if (state === 'placing') {
-    reticle.visible = ready();
-    if (ready()) {
-      reticle.position.copy(floorPoint()).y = 0.01;
+    const at = ready() && floorPoint();
+    reticle.visible = !!at;
+    if (at) {
+      reticle.position.copy(at).y += 0.01 * metre; reticle.scale.setScalar(metre);
       ringMesh.scale.setScalar(1 + Math.sin(clock.elapsedTime * 4) * 0.06);
-      tip('Point at the floor where she should stand, then tap');
-    } else {
-      tip(performance.now() - waitingSince > 12000
-        ? 'Still measuring. Point at something with detail, like a rug or furniture, and take a small step forwards and back. No luck? Reload and pick A'
-        : 'Point at the floor and slowly move your phone forwards and back');
-    }
+      tip('Floor found. Point where she should stand, then tap');
+    } else tip('Point at the floor and slowly move your phone left and right');
   } else if (state === 'placed') {
-    const d = Math.hypot(camera.position.x - guide.position.x, camera.position.z - guide.position.z);
-    $('chip').textContent = ready() ? `${d.toFixed(1)} m away` : 'Tracking weak';
-    if (!ready()) tip('Tracking is weak. Slow down and point at the floor or furniture'); else tip('');
+    const d = Math.hypot(camera.position.x - guide.position.x, camera.position.z - guide.position.z) / metre;
+    $('chip').textContent = ready() ? `${d.toFixed(1)} m · size ${Math.round(userSize * 100)}%` : 'Tracking weak';
+    tip(ready() ? '' : 'Tracking is weak. Slow down and point at the floor or furniture');
   }
   $('chip').style.display = state === 'placed' ? 'block' : 'none';
   $('chip').classList.toggle('bad', !ready());
   if (mixer) mixer.update(dt);
 }
 
+function dressScene() {   // same look in both modes
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(renderer), 0.04).texture;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x554433, 0.8));
+  const sun = new THREE.DirectionalLight(0xfff4e8, 1.2); sun.position.set(1, 3, 2); scene.add(sun);
+  scene.add(reticle, guide);
+}
+
+/* ---------- Mode B: Google's built-in AR ---------- */
+async function startNative(sessionPromise) {
+  const session = await sessionPromise;
+  renderer = new THREE.WebGLRenderer({ canvas: $('gl'), alpha: true, antialias: true });
+  scene = new THREE.Scene(); camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.05, 50);
+  dressScene();
+  renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local');
+  await renderer.xr.setSession(session);
+  const hits = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
+  session.addEventListener('end', () => location.reload());   // back button: return to the start screen
+  $('ui').addEventListener('beforexrselect', e => { if (e.target.closest('button')) e.preventDefault(); });
+  session.addEventListener('select', () => place());
+  const up = new THREE.Vector3(), m = new THREE.Matrix4();
+  $('start').style.display = 'none'; startPlacing();
+  renderer.setAnimationLoop((t, frame) => {
+    if (!frame) return;
+    const space = renderer.xr.getReferenceSpace(), pose = frame.getViewerPose(space);
+    tracking = pose && !pose.emulatedPosition ? 'NORMAL' : 'LIMITED';
+    nativeHit = null;
+    if (pose && state === 'placing') for (const result of frame.getHitTestResults(hits)) {
+      const p = result.getPose(space); if (!p) continue;
+      m.fromArray(p.transform.matrix); up.setFromMatrixColumn(m, 1);
+      // flat, and well below the phone: the floor, not a table or a wall
+      if (up.y > 0.9 && p.transform.position.y < pose.transform.position.y - 0.7) { nativeHit = { matrix: m.clone(), result }; break; }
+    }
+    if (anchor) {   // the phone keeps correcting this spot as it learns the room
+      const p = frame.getPose(anchor.anchorSpace, space); if (p) guide.position.copy(p.transform.position);
+    }
+    update();
+    renderer.render(scene, camera);
+  });
+}
+
 const guideModule = {
   name: 'cc27-guide',
   onStart: () => {
     ({ renderer, scene, camera } = XR8.Threejs.xrScene());
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x554433, 0.8));
-    const sun = new THREE.DirectionalLight(0xfff4e8, 1.2); sun.position.set(1, 3, 2); scene.add(sun);
-    scene.add(reticle, guide);
+    dressScene();
     camera.position.set(0, PHONE_HEIGHT, 0);
     XR8.XrController.updateCameraProjectionMatrix({ origin: camera.position, facing: camera.quaternion });
     $('start').style.display = 'none';
     startPlacing();
   },
-  onUpdate: update,
+  onUpdate: ({ processCpuResult }) => { points = processCpuResult.reality?.worldPoints || []; update(); },
   onCameraStatusChange: ({ status }) => { if (status === 'failed') fail('The camera could not start. Allow camera access for this site, then reload.'); },
   onException: e => { console.error(e); fail('Something went wrong with the tracking. Reload the page to try again.'); },
   listeners: [{ event: 'reality.trackingstatus', process: ({ detail }) => { tracking = detail.status; reason = detail.reason; } }],
@@ -267,20 +371,35 @@ const guideModule = {
 function fail(msg) { $('err').textContent = msg; $('start').style.display = 'flex'; $('go').style.display = 'none'; }
 
 /* ---------- Start ---------- */
-const engineReady = () => { $('go').disabled = false; $('go').textContent = 'Start'; };
-if (window.XR8) engineReady(); else addEventListener('xrloaded', engineReady, { once: true });
+let engineLoaded = !!window.XR8;
+function enableStart() {
+  const ok = mode === 'native' || engineLoaded;
+  $('go').disabled = !ok; $('go').textContent = ok ? 'Start' : 'Loading…';
+}
+addEventListener('xrloaded', () => { engineLoaded = true; enableStart(); }, { once: true });
+enableStart();
+
+function unlockSound() {
+  // unlock sound on iPhone: play (silently) straight from this tap
+  voice.src = ASSETS + 'audio/hello.mp3?v=' + AUDIO_VERSION; voice.muted = true;
+  voice.play().then(() => { voice.pause(); voice.muted = false; voice.currentTime = 0; }).catch(() => { voice.muted = false; });
+}
 
 $('go').addEventListener('click', async e => {
   e.stopPropagation();
   $('go').disabled = true; $('go').textContent = 'Starting…'; $('modes').style.display = 'none';
+  if (mode === 'native') {
+    const session = navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'dom-overlay'],
+      optionalFeatures: ['anchors'], domOverlay: { root: $('ui') } });
+    unlockSound();
+    return startNative(session).catch(e => { console.error(e); fail('Google AR could not start on this phone. Reload and pick A.'); });
+  }
   // iPhone only shows the motion prompt straight from a tap
   const perm = (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission)
     ? DeviceMotionEvent.requestPermission().catch(() => 'denied') : Promise.resolve('granted');
-  // unlock sound on iPhone: play (silently) straight from this tap
-  voice.src = ASSETS + 'audio/hello.mp3?v=' + AUDIO_VERSION; voice.muted = true;
-  voice.play().then(() => { voice.pause(); voice.muted = false; voice.currentTime = 0; }).catch(() => { voice.muted = false; });
+  unlockSound();
   if (await perm !== 'granted') return fail('This needs motion access. Close this tab, open the link again and tap Allow.');
-  XR8.XrController.configure({ disableWorldTracking: false, scale: mode });
+  XR8.XrController.configure({ disableWorldTracking: false, scale: 'responsive', enableWorldPoints: true });
   XR8.addCameraPipelineModules([
     XR8.GlTextureRenderer.pipelineModule(),      // draws the camera picture
     XR8.Threejs.pipelineModule(),                // three.js scene, camera moved by the tracking
@@ -291,7 +410,7 @@ $('go').addEventListener('click', async e => {
   XR8.run({ canvas: $('gl') });
 });
 
-window.__guide = { get state() { return state; }, get tracking() { return tracking + '/' + reason; }, get camera() { return camera; }, guide, place };   // for testing
+window.__guide = { get state() { return state; }, get tracking() { return tracking + '/' + reason; }, get camera() { return camera; }, get renderer() { return renderer; }, guide, place, cal: () => ({ floorY, metre, n: points.length }) };   // for testing
 </script>
 </body>
 </html>
