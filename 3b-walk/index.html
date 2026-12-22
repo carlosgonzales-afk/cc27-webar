@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>CC27 guide: walk-around test</title>
+<style>
+  :root { --ink:#f4f4f4; --bg:#111; --accent:#ff5a1f; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font:16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow:hidden;
+    -webkit-user-select:none; user-select:none; touch-action:none; }
+  #gl { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  #chip { position:fixed; right:12px; bottom:50%; z-index:10; display:none; background:#000b; border-radius:10px; padding:6px 10px;
+    font-size:13px; font-variant-numeric:tabular-nums; pointer-events:none; }
+  #chip.bad { background:#a11d00; }
+  #modes { display:flex; gap:8px; }
+  #modes button { font-size:14px; padding:10px 14px; min-height:44px; border-radius:12px; background:#ffffff1f; color:#fff; }
+  #modes button[aria-pressed="true"] { background:#fff; color:#111; }
+  #qs[hidden] { display:none; }
+  .panel p.legal { font-size:12px; opacity:.65; max-width:44ch; } .legal a { color:inherit; }
+  .panel { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:18px; padding:24px; text-align:center; background:var(--bg); z-index:20; }
+  .panel h1 { font-size:44px; line-height:1.05; margin:0; }
+  .panel p { max-width:32ch; margin:0; opacity:.85; }
+  button { font:inherit; font-weight:700; border:0; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+  button:focus-visible { outline:3px solid #fff; outline-offset:3px; }
+  .main { font-size:18px; border-radius:999px; padding:14px 32px; min-height:48px; background:var(--accent); color:#111; }
+  #tip { position:fixed; left:0; right:0; bottom:max(28px, env(safe-area-inset-bottom)); z-index:10; text-align:center;
+    font-weight:700; font-size:18px; text-shadow:0 1px 5px #000; display:none; padding:0 24px; pointer-events:none; }
+  #caption { position:fixed; left:16px; right:16px; top:max(16px, env(safe-area-inset-top)); z-index:10; display:none;
+    background:#000c; border-radius:16px; padding:12px 16px; font-size:16px; line-height:1.4; pointer-events:none;
+    -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px); }
+  #caption b { color:var(--accent); display:block; font-size:13px; text-transform:uppercase; letter-spacing:.06em; margin-bottom:2px; }
+  #menu { position:fixed; left:0; right:0; bottom:0; z-index:10; display:none; flex-direction:column; gap:8px;
+    padding:12px 16px max(16px, env(safe-area-inset-bottom)); background:linear-gradient(#0000, #0009 35%); }
+  #qs { display:flex; flex-wrap:wrap; gap:8px; }
+  #menu .q { font-size:15px; padding:10px 14px; border-radius:999px; background:#ffffffeb; color:#111; min-height:44px; }
+  #menu .q.on { background:var(--accent); }
+  #menu .row { display:flex; gap:8px; }
+  #menu .small { flex:1; font-size:14px; padding:10px; border-radius:12px; background:#ffffff26; color:#fff; min-height:40px; }
+</style>
+<!-- 8th Wall XR Engine, (c) 2026 Niantic Spatial, Inc. Used unmodified under the XR Engine License Agreement: lib/8thwall/LICENSE -->
+<script src="lib/xrextras/xrextras.js"></script>
+<script src="lib/8thwall/xr.js" async data-preload-chunks="slam"></script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="panel" id="start">
+  <h1>Walk around<br>your guide</h1>
+  <p>She stays where you put her. Walk up to her, and all the way round.</p>
+  <p>Turn your sound up. Use a bright room with some clear floor.</p>
+  <div id="modes" role="group" aria-label="Tracking mode">
+    <button data-m="responsive">A: quick start</button>
+    <button data-m="absolute">B: measured size</button>
+  </div>
+  <button class="main" id="go" disabled>Loading…</button>
+  <p id="err" style="color:var(--accent)"></p>
+  <p class="legal">AR tracking: 8th Wall XR Engine, © 2026 Niantic Spatial, Inc., provided “as is” without warranties. <a href="https://github.com/8thwall/engine/blob/main/LICENSE" target="_blank" rel="noopener">Licence and disclaimers</a></p>
+</div>
+
+<div id="caption"><b>Guide</b><span id="capText"></span></div>
+<div id="chip"></div>
+<div id="tip"></div>
+<div id="menu">
+  <div id="qs" hidden></div>
+  <div class="row">
+    <button class="small" id="ask" aria-expanded="false" aria-controls="qs">Ask her</button>
+    <button class="small" id="move">Move her</button>
+    <button class="small" id="hello">Say hello</button>
+  </div>
+</div>
+<audio id="voice" playsinline preload="auto"></audio>
+
+<script type="importmap">
+{ "imports": { "three": "../3-floor/lib/three/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from '../3-floor/lib/three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from '../3-floor/lib/three/addons/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from '../3-floor/lib/three/addons/environments/RoomEnvironment.js';
+window.THREE = THREE;   // the 8th Wall engine looks for it here
+
+/* ---------- Settings (easy to tweak) ---------- */
+const ASSETS = '../3-floor/';   // same model and voice clips as the live 3. Floor demo
+const PHONE_HEIGHT = 1.40;      // metres: mode A only, how high we guess the phone is held at the start
+const GUIDE_HEIGHT = 1.70;      // metres: her height
+const MIN_DIST = 1.0, MAX_DIST = 6.0;
+
+// What she says (same placeholder answers as 3. Floor)
+const GREETING = { id: 'hello', text: "Hello, and welcome to the Coach Conference 2027! I'm your guide for today. Tap a question below, and I'll help you out." };
+const QUESTIONS = [
+  { id: 'first-talk', q: 'What time is the first talk?', text: "The first talk starts at 9:30, in the Main Hall. Doors open at 9, so you've got time to grab a coffee first." },
+  { id: 'ai-session', q: 'Where is the AI session?',     text: 'The AI session is in Room 2, on the first floor. Take the stairs next to the registration desk, then turn left.' },
+  { id: 'lunch',      q: 'When is lunch?',                text: 'Lunch is served from 12:30 until 1:30, in the Atrium on the ground floor. Enjoy!' },
+  { id: 'badge',      q: 'Where do I get my badge?',      text: "Registration is right by the main entrance. Just show your QR code and we'll print your badge." },
+  { id: 'party',      q: "What's on tonight?",            text: "Tonight's party starts at 7, up on the rooftop terrace. See you there!" },
+];
+
+const $ = id => document.getElementById(id);
+const AUDIO_VERSION = 2;
+
+/* ---------- Tracking mode ----------
+   responsive (A): starts straight away, but her size depends on the PHONE_HEIGHT guess.
+   absolute   (B): the engine measures the room in real metres. You first move the phone forwards and back. */
+let mode = new URLSearchParams(location.search).get('mode') === 'absolute' ? 'absolute' : 'responsive';
+const showMode = () => document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === mode));
+$('modes').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { mode = b.dataset.m; showMode(); } });
+showMode();
+
+/* ---------- Scene content (the engine creates the renderer, scene and camera) ---------- */
+let renderer, scene, camera;
+function radialTexture(stops) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  stops.forEach(([o, col]) => gr.addColorStop(o, col));
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const reticle = new THREE.Group();
+const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.33, 64),
+  new THREE.MeshBasicMaterial({ color: 0xff5a1f, transparent: true, opacity: 0.95, depthWrite: false }));
+const dot = new THREE.Mesh(new THREE.CircleGeometry(0.28, 64),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.12, depthWrite: false }));
+reticle.add(ringMesh, dot); reticle.rotation.x = -Math.PI / 2; reticle.visible = false;
+
+const guide = new THREE.Group(); guide.visible = false;
+const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1),
+  new THREE.MeshBasicMaterial({ map: radialTexture([[0, '#000a'], [0.45, '#0005'], [1, '#0000']]), transparent: true, depthWrite: false }));
+shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.005; guide.add(shadow);
+
+let mixer, actions = {}, current, modelRoot;
+const modelLoad = new Promise(resolve => {
+  new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load(ASSETS + 'models/guide.glb', gltf => {
+    modelRoot = gltf.scene;
+    modelRoot.traverse(o => { if (o.isMesh) { o.frustumCulled = false; if (o.material) o.material.envMapIntensity = 0.8; } });
+    modelRoot.scale.setScalar(GUIDE_HEIGHT / 1.72);   // the model is 1.72 m tall, feet at 0
+    guide.add(modelRoot);
+    mixer = new THREE.AnimationMixer(modelRoot);
+    for (const clip of gltf.animations) actions[clip.name] = mixer.clipAction(clip);
+    resolve();
+  }, undefined, e => { console.error(e); $('err').textContent = 'Could not load the guide model.'; resolve(); });
+});
+
+function play(name, fade = 0.4, once = false) {
+  const a = actions[name]; if (!a || a === current) return a;
+  a.reset(); a.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat); a.clampWhenFinished = once;
+  a.enabled = true; a.setEffectiveWeight(1).fadeIn(fade).play();
+  if (current) current.fadeOut(fade);
+  current = a; return a;
+}
+const IDLE = 'Idle_12', TALK = 'Talk_with_Left_Hand_on_Hip';
+
+/* ---------- Voice and captions ---------- */
+const voice = $('voice');
+let speaking = null;
+function say(line, btn) {
+  document.querySelectorAll('.q').forEach(b => b.classList.toggle('on', b === btn));
+  $('capText').textContent = line.text; $('caption').style.display = 'block';
+  speaking = line.id;
+  voice.pause(); voice.src = ASSETS + 'audio/' + line.id + '.mp3?v=' + AUDIO_VERSION; voice.currentTime = 0;
+  voice.play().catch(err => console.warn('audio', err));
+  play(TALK);
+}
+voice.addEventListener('ended', () => {
+  speaking = null; play(IDLE, 0.6);
+  document.querySelectorAll('.q').forEach(b => b.classList.remove('on'));
+  setTimeout(() => { if (!speaking) $('caption').style.display = 'none'; }, 1500);
+  $('menu').style.display = 'flex';
+});
+voice.addEventListener('error', () => { console.warn('missing audio for', speaking); voice.dispatchEvent(new Event('ended')); });
+
+for (const line of QUESTIONS) {
+  const b = document.createElement('button'); b.className = 'q'; b.textContent = line.q;
+  b.addEventListener('click', e => { e.stopPropagation(); say(line, b); });
+  $('qs').appendChild(b);
+}
+$('hello').addEventListener('click', e => { e.stopPropagation(); say(GREETING); });
+$('move').addEventListener('click', e => { e.stopPropagation(); startPlacing(); });
+
+/* ---------- Placing ----------
+   The floor is y = 0 and the engine moves the camera, so once she is placed we never touch
+   her position or direction again. That is what lets people walk up to her and round her. */
+let state = 'menu', tracking = 'LIMITED', reason = 'INITIALIZING', waitingSince = 0;
+const ready = () => tracking === 'NORMAL';
+const tip = t => { $('tip').textContent = t; $('tip').style.display = t ? 'block' : 'none'; };
+
+function startPlacing() {
+  state = 'placing'; waitingSince = performance.now(); voice.pause(); speaking = null;
+  guide.visible = false;
+  $('menu').style.display = 'none'; $('caption').style.display = 'none';
+}
+const dir = new THREE.Vector3(), hit = new THREE.Vector3();
+function floorPoint() {   // where the middle of the screen meets the floor
+  camera.getWorldDirection(dir);
+  const flat = Math.hypot(dir.x, dir.z) || 1e-6;
+  let dist = dir.y < -0.05 ? -camera.position.y / dir.y * flat : MAX_DIST;
+  dist = THREE.MathUtils.clamp(dist, MIN_DIST, MAX_DIST);
+  return hit.set(camera.position.x + dir.x / flat * dist, 0, camera.position.z + dir.z / flat * dist);
+}
+async function place() {
+  if (state !== 'placing' || !ready()) return;
+  state = 'placed'; reticle.visible = false; tip('');
+  guide.position.copy(floorPoint());
+  guide.rotation.y = Math.atan2(camera.position.x - guide.position.x, camera.position.z - guide.position.z);   // faces you once, then stays
+  say(GREETING);   // straight from the tap, so phones allow the sound
+  await modelLoad;
+  if (state !== 'placed') return;
+  if (!current) play(TALK);
+  guide.visible = true;
+}
+addEventListener('click', e => { if (state === 'placing' && !e.target.closest('button, .panel')) place(); });
+
+// Questions stay folded away, so they don't cover her while you walk round
+const showQs = on => { $('qs').hidden = !on; $('ask').setAttribute('aria-expanded', on); };
+$('ask').addEventListener('click', e => { e.stopPropagation(); showQs($('qs').hidden); });
+$('qs').addEventListener('click', () => showQs(false), true);   // capture: the buttons stop the click bubbling
+
+/* ---------- Every frame ---------- */
+const clock = new THREE.Clock();
+function update() {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (state === 'placing') {
+    reticle.visible = ready();
+    if (ready()) {
+      reticle.position.copy(floorPoint()).y = 0.01;
+      ringMesh.scale.setScalar(1 + Math.sin(clock.elapsedTime * 4) * 0.06);
+      tip('Point at the floor where she should stand, then tap');
+    } else {
+      tip(performance.now() - waitingSince > 12000
+        ? 'Still measuring. Point at something with detail, like a rug or furniture, and take a small step forwards and back. No luck? Reload and pick A'
+        : 'Point at the floor and slowly move your phone forwards and back');
+    }
+  } else if (state === 'placed') {
+    const d = Math.hypot(camera.position.x - guide.position.x, camera.position.z - guide.position.z);
+    $('chip').textContent = ready() ? `${d.toFixed(1)} m away` : 'Tracking weak';
+    if (!ready()) tip('Tracking is weak. Slow down and point at the floor or furniture'); else tip('');
+  }
+  $('chip').style.display = state === 'placed' ? 'block' : 'none';
+  $('chip').classList.toggle('bad', !ready());
+  if (mixer) mixer.update(dt);
+}
+
+const guideModule = {
+  name: 'cc27-guide',
+  onStart: () => {
+    ({ renderer, scene, camera } = XR8.Threejs.xrScene());
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x554433, 0.8));
+    const sun = new THREE.DirectionalLight(0xfff4e8, 1.2); sun.position.set(1, 3, 2); scene.add(sun);
+    scene.add(reticle, guide);
+    camera.position.set(0, PHONE_HEIGHT, 0);
+    XR8.XrController.updateCameraProjectionMatrix({ origin: camera.position, facing: camera.quaternion });
+    $('start').style.display = 'none';
+    startPlacing();
+  },
+  onUpdate: update,
+  onCameraStatusChange: ({ status }) => { if (status === 'failed') fail('The camera could not start. Allow camera access for this site, then reload.'); },
+  onException: e => { console.error(e); fail('Something went wrong with the tracking. Reload the page to try again.'); },
+  listeners: [{ event: 'reality.trackingstatus', process: ({ detail }) => { tracking = detail.status; reason = detail.reason; } }],
+};
+function fail(msg) { $('err').textContent = msg; $('start').style.display = 'flex'; $('go').style.display = 'none'; }
+
+/* ---------- Start ---------- */
+const engineReady = () => { $('go').disabled = false; $('go').textContent = 'Start'; };
+if (window.XR8) engineReady(); else addEventListener('xrloaded', engineReady, { once: true });
+
+$('go').addEventListener('click', async e => {
+  e.stopPropagation();
+  $('go').disabled = true; $('go').textContent = 'Starting…'; $('modes').style.display = 'none';
+  // iPhone only shows the motion prompt straight from a tap
+  const perm = (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission)
+    ? DeviceMotionEvent.requestPermission().catch(() => 'denied') : Promise.resolve('granted');
+  // unlock sound on iPhone: play (silently) straight from this tap
+  voice.src = ASSETS + 'audio/hello.mp3?v=' + AUDIO_VERSION; voice.muted = true;
+  voice.play().then(() => { voice.pause(); voice.muted = false; voice.currentTime = 0; }).catch(() => { voice.muted = false; });
+  if (await perm !== 'granted') return fail('This needs motion access. Close this tab, open the link again and tap Allow.');
+  XR8.XrController.configure({ disableWorldTracking: false, scale: mode });
+  XR8.addCameraPipelineModules([
+    XR8.GlTextureRenderer.pipelineModule(),      // draws the camera picture
+    XR8.Threejs.pipelineModule(),                // three.js scene, camera moved by the tracking
+    XR8.XrController.pipelineModule(),           // world tracking
+    XRExtras.FullWindowCanvas.pipelineModule(),
+    guideModule,
+  ]);
+  XR8.run({ canvas: $('gl') });
+});
+
+window.__guide = { get state() { return state; }, get tracking() { return tracking + '/' + reason; }, get camera() { return camera; }, guide, place };   // for testing
+</script>
+</body>
+</html>
