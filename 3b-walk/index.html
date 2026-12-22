@@ -14,11 +14,7 @@
   #chip { position:fixed; right:12px; bottom:50%; z-index:10; display:none; background:#000b; border-radius:10px; padding:6px 10px;
     font-size:13px; font-variant-numeric:tabular-nums; pointer-events:none; }
   #chip.bad { background:#a11d00; }
-  #modes { display:flex; gap:8px; }
-  #modes button { font-size:14px; padding:10px 14px; min-height:44px; border-radius:12px; background:#ffffff1f; color:#fff; }
-  #modes button[aria-pressed="true"] { background:#fff; color:#111; }
   #sizeRow { justify-content:flex-end; } #sizeRow .small { flex:0 0 auto; min-width:84px; }
-  #modes[hidden] { display:none; }
   #bar { width:180px; height:6px; margin:10px auto 0; border-radius:3px; background:#fff5; overflow:hidden; display:none; }
   #bar i { display:block; height:100%; width:0; background:var(--accent); }
   #qs[hidden] { display:none; }
@@ -45,8 +41,6 @@
   #menu .small { flex:1; font-size:14px; padding:10px; border-radius:12px; background:#ffffff26; color:#fff; min-height:40px; }
 </style>
 <!-- 8th Wall XR Engine, (c) 2026 Niantic Spatial, Inc. Used unmodified under the XR Engine License Agreement: lib/8thwall/LICENSE -->
-<script src="lib/xrextras/xrextras.js"></script>
-<script src="lib/8thwall/xr.js" async data-preload-chunks="slam"></script>
 </head>
 <body>
 <canvas id="gl"></canvas>
@@ -56,13 +50,9 @@
   <h1>Walk around<br>your guide</h1>
   <p>She stays where you put her. Walk up to her, and all the way round.</p>
   <p>Turn your sound up. Use a bright room with some clear floor.</p>
-  <div id="modes" role="group" aria-label="Tracking mode">
-    <button data-m="browser">A: any phone</button>
-    <button data-m="native">B: Google AR</button>
-  </div>
   <button class="main" id="go" disabled>Loading…</button>
   <p id="err" style="color:var(--accent)"></p>
-  <p class="legal">AR tracking: 8th Wall XR Engine, © 2026 Niantic Spatial, Inc., provided “as is” without warranties. <a href="https://github.com/8thwall/engine/blob/main/LICENSE" target="_blank" rel="noopener">Licence and disclaimers</a></p>
+  <p class="legal" id="legal" hidden>AR tracking: 8th Wall XR Engine, © 2026 Niantic Spatial, Inc., provided “as is” without warranties. <a href="https://github.com/8thwall/engine/blob/main/LICENSE" target="_blank" rel="noopener">Licence and disclaimers</a></p>
 </div>
 
 <div id="caption"><b>Guide</b><span id="capText"></span></div>
@@ -95,7 +85,7 @@ window.THREE = THREE;   // the 8th Wall engine looks for it here
 
 /* ---------- Settings (easy to tweak) ---------- */
 const ASSETS = '../3-floor/';   // same model and voice clips as the live 3. Floor demo
-const PHONE_HEIGHT = 1.40;      // metres: mode A only, how high we guess the phone is held while finding the floor
+const PHONE_HEIGHT = 1.40;      // metres: browser mode only, how high we guess the phone is held while finding the floor
 const GUIDE_HEIGHT = 1.70;      // metres: her height
 const MIN_DIST = 1.0, MAX_DIST = 6.0;
 
@@ -112,17 +102,27 @@ const QUESTIONS = [
 const $ = id => document.getElementById(id);
 const AUDIO_VERSION = 2;
 
-/* ---------- Tracking mode ----------
-   browser (A): 8th Wall engine, runs in the web page on iPhone and Android. It cannot measure real
-                metres, so we find the floor from the points it tracks and size her from PHONE_HEIGHT.
-   native  (B): Google's AR built into Chrome on Android (WebXR + ARCore). Real metres, real floor.
-                iPhone browsers don't offer it, so the choice only shows where it works. */
-let mode = 'browser';
-const showMode = () => document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === mode));
-const setMode = m => { mode = m; showMode(); enableStart(); };
-$('modes').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); });
-$('modes').hidden = true; showMode();
-navigator.xr?.isSessionSupported('immersive-ar').then(ok => { $('modes').hidden = !ok; }).catch(() => {});
+/* ---------- Tracking mode, chosen automatically ----------
+   native:  Google's AR built into Chrome on Android (WebXR + ARCore). Real metres, real floor.
+            Always used where the phone offers it: it held far better in the Samsung test.
+   browser: 8th Wall engine, runs in the web page. Fallback for iPhone and for Androids without
+            Google AR. It cannot measure real metres, so we find the floor from the points it
+            tracks and size her from PHONE_HEIGHT. ?tracking=browser forces it, for testing. */
+let engineLoaded = false, extrasLoaded = false;
+let mode = null;   // null until we know what this phone offers
+const forced = new URLSearchParams(location.search).get('tracking') === 'browser';
+(forced || !navigator.xr ? Promise.resolve(false) : navigator.xr.isSessionSupported('immersive-ar').catch(() => false))
+  .then(ok => {
+    mode = ok ? 'native' : 'browser';
+    $('legal').hidden = ok;   // the 8th Wall notice belongs to the 8th Wall mode
+    if (!ok) loadEngine();
+    enableStart();
+  });
+function loadEngine() {   // about 2 MB, so only where it is needed
+  const add = (src, data = {}) => { const el = document.createElement('script'); Object.assign(el.dataset, data); el.src = src; document.head.append(el); return el; };
+  add('lib/xrextras/xrextras.js').onload = () => { extrasLoaded = true; enableStart(); };
+  add('lib/8thwall/xr.js', { preloadChunks: 'slam' });
+}
 
 /* ---------- Scene content (the engine creates the renderer, scene and camera) ---------- */
 let renderer, scene, camera, userSize = 1;
@@ -194,7 +194,7 @@ for (const line of QUESTIONS) {
 $('hello').addEventListener('click', e => { e.stopPropagation(); say(GREETING); });
 $('move').addEventListener('click', e => { e.stopPropagation(); startPlacing(); });
 
-/* ---------- Finding the floor (mode A) ----------
+/* ---------- Finding the floor (browser mode) ----------
    The engine tracks points in the room but doesn't know which are the floor, or how big a metre is.
    If her feet are above or below the real floor she seems to slide when you walk, so this matters most.
    While you point down, we look for the height where most tracked points line up: that is the floor. */
@@ -320,7 +320,7 @@ function dressScene() {   // same look in both modes
   scene.add(reticle, guide);
 }
 
-/* ---------- Mode B: Google's built-in AR ---------- */
+/* ---------- Native mode: Google's built-in AR ---------- */
 async function startNative(sessionPromise) {
   const session = await sessionPromise;
   renderer = new THREE.WebGLRenderer({ canvas: $('gl'), alpha: true, antialias: true });
@@ -371,9 +371,8 @@ const guideModule = {
 function fail(msg) { $('err').textContent = msg; $('start').style.display = 'flex'; $('go').style.display = 'none'; }
 
 /* ---------- Start ---------- */
-let engineLoaded = !!window.XR8;
 function enableStart() {
-  const ok = mode === 'native' || engineLoaded;
+  const ok = mode === 'native' || (mode === 'browser' && engineLoaded && extrasLoaded);
   $('go').disabled = !ok; $('go').textContent = ok ? 'Start' : 'Loading…';
 }
 addEventListener('xrloaded', () => { engineLoaded = true; enableStart(); }, { once: true });
@@ -387,12 +386,12 @@ function unlockSound() {
 
 $('go').addEventListener('click', async e => {
   e.stopPropagation();
-  $('go').disabled = true; $('go').textContent = 'Starting…'; $('modes').style.display = 'none';
+  $('go').disabled = true; $('go').textContent = 'Starting…';
   if (mode === 'native') {
     const session = navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'dom-overlay'],
       optionalFeatures: ['anchors'], domOverlay: { root: $('ui') } });
     unlockSound();
-    return startNative(session).catch(e => { console.error(e); fail('Google AR could not start on this phone. Reload and pick A.'); });
+    return startNative(session).catch(e => { console.error(e); fail('Google AR could not start. Reload the page and allow camera access.'); });
   }
   // iPhone only shows the motion prompt straight from a tap
   const perm = (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission)
