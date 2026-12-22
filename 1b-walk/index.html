@@ -34,8 +34,6 @@
   .small { flex:1; font-size:14px; padding:10px; border-radius:12px; background:#0009; color:#fff; min-height:44px; }
 </style>
 <!-- 8th Wall XR Engine, (c) 2026 Niantic Spatial, Inc. Used unmodified under the XR Engine License Agreement: ../3b-walk/lib/8thwall/LICENSE -->
-<script src="../3b-walk/lib/xrextras/xrextras.js"></script>
-<script src="../3b-walk/lib/8thwall/xr.js" async data-preload-chunks="slam"></script>
 </head>
 <body>
 <canvas id="gl"></canvas>
@@ -47,7 +45,8 @@
   <button class="main" id="go" disabled>Loading…</button>
   <p>No marker to hand? Open <a href="../1-show/marker.html">the marker page</a> on a laptop, tablet or second phone. Lay it flat to see the shoe from every side, and start by looking down at it from above.</p>
   <p id="err" role="alert"></p>
-  <p class="legal">AR tracking: 8th Wall XR Engine, © 2026 Niantic Spatial, Inc., provided “as is” without warranties. <a href="https://github.com/8thwall/engine/blob/main/LICENSE" target="_blank" rel="noopener">Licence and disclaimers</a></p>
+  <p class="legal" id="which" hidden>AR tracking: Google AR</p>
+  <p class="legal" id="legal" hidden>AR tracking: 8th Wall XR Engine, © 2026 Niantic Spatial, Inc., provided “as is” without warranties. <a href="https://github.com/8thwall/engine/blob/main/LICENSE" target="_blank" rel="noopener">Licence and disclaimers</a></p>
 </div>
 <div id="tip" hidden></div>
 <div id="bar" hidden>
@@ -73,7 +72,10 @@ import { RoomEnvironment } from '../3-floor/lib/three/addons/environments/RoomEn
 const MODEL_URL = '../1-show/models/shoe.glb';   // material names must match the "parts" keys below
 const SHOE_LENGTH = 0.9;                         // at size 1, as a fraction of the marker's width
 const SIZES = [0.6, 1, 1.5, 2, 3];               // what Smaller and Bigger step through
-const TARGET = { name: 'cc27', type: 'PLANAR', imagePath: new URL('target/marker_luminance.png', location.href).href, metadata: null,
+const MARKER_WIDTH = 0.2;                        // metres: first guess, Google AR then measures the real size
+const MARKER_URL = '../1-show/targets.mind';     // the marker, for Google AR
+const TARGET = {    // the same marker, for the 8th Wall engine
+  name: 'cc27', type: 'PLANAR', imagePath: new URL('target/marker_luminance.png', location.href).href, metadata: null,
   properties: { left: 125, top: 0, width: 750, height: 1000, originalWidth: 1000, originalHeight: 1000, isRotated: false } };
 const COLOURWAYS = [
   { name:'Ember', dot:'#ff5a1f', parts:{ upper:'#ff5a1f', band:'#1fd1ff', midsole:'#ffd400', sole:'#f5f5f5', collar:'#1e1e1e', laces:'#fafafa' } },
@@ -132,22 +134,28 @@ $('bigger').addEventListener('click', () => setSize(sizeStep + 1));
 $('again').addEventListener('click', () => findMarker());
 
 /* ---------- Marker sets the spot, room tracking holds it ----------
-   The engine follows the phone through the room the whole time. Whenever it sees the marker, we know
-   exactly where the shoe belongs, so we ease it there. When the marker is out of view, the shoe simply
-   stays at its spot in the room and the camera keeps moving round it.
-   The room's "up" comes from the phone, so the shoe stands level even if the laptop screen leans. */
+   The phone's place in the room is followed the whole time. Whenever the marker is seen, we know exactly
+   where the shoe belongs, so we ease it there. When it is out of view, the shoe simply stays at its spot
+   in the room and the camera keeps moving round it.
+   Two ways to follow the phone, picked automatically:
+   native:  Google AR (WebXR and ARCore), as in 3b-walk. Holds best. We read the marker ourselves, see marker-reader.js.
+   browser: 8th Wall engine. Fallback for iPhone and for Androids without Google AR. ?tracking=browser forces it.
+   "Up" comes from the phone, so the shoe stands level even if the laptop screen leans. */
 let state = 'menu', tracking = 'LIMITED', samples = 0, flat = false, seenAt = -1e9, width = 1;
 const spot = new THREE.Vector3(), want = new THREE.Vector3(), centre = new THREE.Vector3(), normal = new THREE.Vector3();
 const q = new THREE.Quaternion(), toCam = new THREE.Vector3(), ahead = new THREE.Vector3(); let yaw = 0, spotWidth = 1, farOff = 0;
 const angleGap = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
 let findingSince = 0;
-function findMarker() { state = 'finding'; samples = 0; findingSince = performance.now(); shoe.visible = false; $('bar').hidden = true; }
+function findMarker() {
+  state = 'finding'; samples = 0; farOff = 0;
+  anchor?.delete(); anchor = null; anchorWait = false; fit?.restart(); reader?.forget();
+  findingSince = performance.now(); shoe.visible = false; $('bar').hidden = true; }
 
-function onMarker({ detail }) {
+function onMarker({ detail }) {   // detail.from: where the phone was when it saw the marker
   if (state === 'menu' || !model || tracking !== 'NORMAL') return;
   centre.copy(detail.position); q.copy(detail.rotation); normal.set(0, 0, 1).applyQuaternion(q);
-  toCam.copy(camera.position).sub(centre).normalize();
+  toCam.copy(detail.from ?? camera.position).sub(centre).normalize();
   const facing = Math.abs(normal.dot(toCam));     // 1 = seen straight on, 0 = edge-on
   if (facing < 0.25) return;                      // too slanted to trust
   if (normal.dot(toCam) < 0) normal.negate();
@@ -166,8 +174,48 @@ function onMarker({ detail }) {
   let k = Math.max(1 / samples, 0.06 * facing);
   farOff = off > 0.25 ? farOff + 1 : 0;           // clearly wrong for a while: the room tracking has slipped, so catch up faster
   if (farOff > 8) k = Math.max(k, 0.2);
-  spot.lerp(want, k); spotWidth += (width - spotWidth) * k; yaw += angleGap(newYaw, yaw) * k;
-  if (samples === 8) { state = 'placed'; shoe.visible = true; $('bar').hidden = false; flash = 1; }
+  spot.lerp(want, mode === 'native' ? Math.max(k, 0.2) : k);   // marker-reader.js has already averaged this one
+  spotWidth += (width - spotWidth) * k; yaw += angleGap(newYaw, yaw) * k;
+  if (samples === (mode === 'native' ? 4 : 8)) { state = 'placed'; shoe.visible = true; $('bar').hidden = false; flash = 1; }
+}
+
+/* ---------- Google AR (WebXR) ---------- */
+let reader = null, createMarkerFit = null, fit = null, anchor = null, anchorWait = false; const anchorAt = new THREE.Vector3(), moved = new THREE.Vector3();
+async function startNative(sessionPromise) {
+  const session = await sessionPromise;
+  session.addEventListener('end', () => location.reload());   // back button: return to the start screen
+  renderer = new THREE.WebGLRenderer({ canvas: $('gl'), alpha: true, antialias: true });
+  scene = new THREE.Scene(); camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.02, 30);
+  dressScene();
+  renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local');
+  await renderer.xr.setSession(session);
+  reader.setup(session, renderer.getContext()); renderer.resetState();
+  fit = createMarkerFit(MARKER_WIDTH);
+  $('start').hidden = true; findMarker();
+  let blind = 0;
+  renderer.setAnimationLoop((time, frame) => {
+    if (!frame) return;
+    const space = renderer.xr.getReferenceSpace(), pose = frame.getViewerPose(space), view = pose?.views[0];
+    tracking = pose && !pose.emulatedPosition ? 'NORMAL' : 'LIMITED';
+    if (view && !view.camera && ++blind > 90) return void location.replace('?tracking=browser');   // this phone does not share its camera picture
+    if (view?.camera && tracking === 'NORMAL' && reader.read(view, fit.size, sighting)) renderer.resetState();
+    holdWithAnchor(frame, space);
+    update(); renderer.render(scene, camera);
+  });
+}
+function sighting(s) {
+  if (!s || tracking !== 'NORMAL') return;
+  fit.add(s);
+  onMarker({ detail: { from: s.from, position: fit.centre, rotation: s.rotation, scale: fit.size } });
+}
+// Google AR keeps correcting its map of the room. An anchor tells us how our spot moved with it.
+function holdWithAnchor(frame, space) {
+  const p = anchor && frame.getPose(anchor.anchorSpace, space)?.transform.position;
+  if (p) { moved.copy(p).sub(anchorAt); anchorAt.copy(p); spot.add(moved); fit.shift(moved); }
+  if (state === 'placed' && fit.sure && !anchor && !anchorWait && frame.createAnchor) {   // only allowed while a frame is being drawn
+    anchorWait = true; const at = spot.clone();
+    frame.createAnchor(new XRRigidTransform(at), space).then(a => { anchor = a; anchorAt.copy(at); }).catch(e => console.warn('no anchor', e));
+  }
 }
 
 /* ---------- Every frame ---------- */
@@ -181,14 +229,18 @@ function update() {
   else if (state === 'placed') tip(tracking === 'NORMAL' ? '' : 'Tracking is weak. Point back at the marker');
 }
 
+function dressScene() {
+  renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(renderer), 0.04).texture;
+  const sun = new THREE.DirectionalLight(0xfff4e8, 1.4); sun.position.set(1, 3, 2);
+  scene.add(shoe, sun, new THREE.HemisphereLight(0xffffff, 0x554433, 0.8));
+}
+
 const shoeModule = {
   name: 'cc27-shoe',
   onStart: () => {
     ({ renderer, scene, camera } = XR8.Threejs.xrScene());
-    renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(renderer), 0.04).texture;
-    const sun = new THREE.DirectionalLight(0xfff4e8, 1.4); sun.position.set(1, 3, 2);
-    scene.add(shoe, sun, new THREE.HemisphereLight(0xffffff, 0x554433, 0.8));
+    dressScene();
     camera.position.set(0, 1.4, 0);
     XR8.XrController.updateCameraProjectionMatrix({ origin: camera.position, facing: camera.quaternion });
     $('start').hidden = true; findMarker();
@@ -205,10 +257,35 @@ const shoeModule = {
 function fail(msg) { $('err').textContent = msg; $('start').hidden = false; $('go').hidden = true; }
 
 /* ---------- Start ---------- */
-const engineReady = () => { $('go').disabled = false; $('go').textContent = 'Start camera'; };
-if (window.XR8) engineReady(); else addEventListener('xrloaded', engineReady, { once: true });
+let mode = null;   // 'native' or 'browser', once we know what this phone offers
+const canStart = () => { $('go').disabled = false; $('go').textContent = 'Start camera'; };
+const forced = new URLSearchParams(location.search).get('tracking') === 'browser';
+if (!forced && await navigator.xr?.isSessionSupported('immersive-ar').catch(() => false)) {
+  try {
+    const lib = await import('./marker-reader.js'); createMarkerFit = lib.createMarkerFit;
+    [reader] = await Promise.all([lib.createMarkerReader(MARKER_URL), modelLoad]);
+    mode = 'native'; $('which').hidden = false; canStart();
+  } catch (e) { console.error(e); }
+}
+if (!mode) useBrowser();
+function useBrowser() {   // about 2 MB, so only where it is needed
+  mode = 'browser'; $('which').hidden = true; $('legal').hidden = false; $('go').disabled = true; $('go').textContent = 'Loading…';
+  const add = (src, data = {}) => { const el = document.createElement('script'); Object.assign(el.dataset, data); el.src = src; document.head.append(el); return el; };
+  const extras = new Promise(done => { add('../3b-walk/lib/xrextras/xrextras.js').onload = done; });
+  const engine = new Promise(done => { if (window.XR8) done(); else addEventListener('xrloaded', done, { once: true }); });
+  add('../3b-walk/lib/8thwall/xr.js', { preloadChunks: 'slam' });
+  Promise.all([extras, engine]).then(canStart);
+}
 $('go').addEventListener('click', async () => {
   $('go').disabled = true; $('go').textContent = 'Starting…';
+  if (mode === 'native') {
+    return startNative(navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['dom-overlay', 'camera-access'],
+      optionalFeatures: ['anchors'], domOverlay: { root: $('ui') } })).catch(e => {
+      console.error(e);
+      if (e.name === 'NotSupportedError') { $('err').textContent = 'Google AR can’t read the marker on this phone. Loading the other tracking, then tap Start again.'; return useBrowser(); }
+      $('err').textContent = 'AR could not start. Allow camera access for this site, then reload the page.'; canStart();
+    });
+  }
   // iPhone only shows the motion prompt straight from a tap
   const perm = (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission)
     ? await DeviceMotionEvent.requestPermission().catch(() => 'denied') : 'granted';
@@ -224,7 +301,7 @@ $('go').addEventListener('click', async () => {
   XR8.run({ canvas: $('gl') });
 });
 
-window.__guide = { get state() { return state; }, get camera() { return camera; }, get info() { return { tracking, samples, flat, width: spotWidth, seen: performance.now() - seenAt < 300 }; }, shoe };   // for testing
+window.__guide = { get state() { return state; }, get mode() { return mode; }, get markerSize() { return fit?.size; }, get settled() { return !!fit?.sure; }, get anchored() { return !!anchor; }, get camera() { return camera; }, get info() { return { tracking, samples, flat, width: spotWidth, seen: performance.now() - seenAt < 300 }; }, shoe };   // for testing
 </script>
 </body>
 </html>
