@@ -14,6 +14,10 @@ The colourway switcher from `1-show/`, with the same CC27 marker and better trac
 
 Google AR shares its camera picture with the page (WebXR `camera-access`). `marker-reader.js` searches it with MindAR, using `../1-show/targets.mind`. It then fits one spot and one marker size to all the views together. The size is measured from how far the phone moved, so any screen size works. Moving the marker makes it start again at the new place.
 
+If the marker isn't found within 8 seconds, a small "Test info" readout shows the picture being searched. A screenshot of it says what is wrong. Remove it (`showCheck` in `index.html`) before showing this to guests.
+
+After using WebGL outside three.js, call `giveBackToThree()`, not just `resetState()`. Otherwise the shoe is drawn on the page's own canvas and never shows in Google AR.
+
 ## If the marker changes
 
 - Google AR mode: replace `../1-show/targets.mind`, as for `1-show/`.

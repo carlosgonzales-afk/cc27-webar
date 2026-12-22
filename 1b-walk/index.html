@@ -24,6 +24,9 @@
   #err { color:var(--accent); }
   #tip { position:fixed; left:0; right:0; top:max(20px, env(safe-area-inset-top)); z-index:10; text-align:center;
     font-weight:700; font-size:18px; text-shadow:0 1px 5px #000; padding:0 24px; pointer-events:none; }
+  #check { position:fixed; left:16px; bottom:max(16px, env(safe-area-inset-bottom)); z-index:10; display:flex; gap:10px; align-items:end;
+    font-size:12px; text-shadow:0 1px 3px #000; pointer-events:none; }
+  #check p { margin:0; white-space:pre-line; }
   #bar { position:fixed; left:0; right:0; bottom:0; z-index:10; display:flex; flex-direction:column; align-items:center;
     gap:12px; padding:16px 16px max(18px, env(safe-area-inset-bottom)); background:linear-gradient(#0000, #000b 45%); }
   #name { font-weight:700; font-size:18px; }
@@ -49,6 +52,7 @@
   <p class="legal" id="legal" hidden>AR tracking: 8th Wall XR Engine, © 2026 Niantic Spatial, Inc., provided “as is” without warranties. <a href="https://github.com/8thwall/engine/blob/main/LICENSE" target="_blank" rel="noopener">Licence and disclaimers</a></p>
 </div>
 <div id="tip" hidden></div>
+<div id="check" hidden><canvas width="72" height="156"></canvas><p></p></div>   <!-- what the page sees, when it can't find the marker -->
 <div id="bar" hidden>
   <div id="name"></div>
   <div id="swatches"></div>
@@ -189,7 +193,7 @@ async function startNative(sessionPromise) {
   dressScene();
   renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local');
   await renderer.xr.setSession(session);
-  reader.setup(session, renderer.getContext()); renderer.resetState();
+  reader.setup(session, renderer.getContext()); giveBackToThree();
   fit = createMarkerFit(MARKER_WIDTH);
   $('start').hidden = true; findMarker();
   let blind = 0;
@@ -198,10 +202,16 @@ async function startNative(sessionPromise) {
     const space = renderer.xr.getReferenceSpace(), pose = frame.getViewerPose(space), view = pose?.views[0];
     tracking = pose && !pose.emulatedPosition ? 'NORMAL' : 'LIMITED';
     if (view && !view.camera && ++blind > 90) return void location.replace('?tracking=browser');   // this phone does not share its camera picture
-    if (view?.camera && tracking === 'NORMAL' && reader.read(view, fit.size, sighting)) renderer.resetState();
+    if (view?.camera && tracking === 'NORMAL' && reader.read(view, fit.size, sighting)) giveBackToThree();
     holdWithAnchor(frame, space);
-    update(); renderer.render(scene, camera);
+    update(); showCheck(); renderer.render(scene, camera);
   });
+}
+// After we used WebGL ourselves. resetState also forgets where to draw: without setting the target again,
+// the shoe goes to the page's own canvas, which nobody sees while Google AR is running.
+function giveBackToThree() {
+  const target = renderer.getRenderTarget();
+  renderer.resetState(); renderer.setRenderTarget(target);
 }
 function sighting(s) {
   if (!s || tracking !== 'NORMAL') return;
@@ -216,6 +226,18 @@ function holdWithAnchor(frame, space) {
     anchorWait = true; const at = spot.clone();
     frame.createAnchor(new XRRigidTransform(at), space).then(a => { anchor = a; anchorAt.copy(at); }).catch(e => console.warn('no anchor', e));
   }
+}
+
+// No marker after a while: show what we are working with, so a screenshot tells us what is wrong
+let checkedAt = 0;
+function showCheck() {
+  const show = mode === 'native' && state === 'finding' && performance.now() - findingSince > 8000;
+  $('check').hidden = !show;
+  if (!show || performance.now() - checkedAt < 500) return;
+  checkedAt = performance.now();
+  const { looks, points, error, width, height, picture } = reader.report;
+  $('check').querySelector('canvas').getContext('2d').drawImage(picture, 0, 0, 72, 156);
+  $('check').querySelector('p').textContent = `Test info\nCamera ${width} x ${height}\nLooks ${looks}, details ${points}\nPhone tracking: ${tracking === 'NORMAL' ? 'OK' : 'not ready'}${error ? '\nError: ' + error : ''}`;
 }
 
 /* ---------- Every frame ---------- */

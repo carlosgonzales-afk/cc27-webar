@@ -16,6 +16,7 @@ export async function createMarkerReader(targetsUrl) {
   mind.dummyRun(canvas);   // the first run is slow, so get it over with before the camera starts
 
   let gl, binding, program, vao, fbo, scaleLoc, lens = '', busy = false, last = null, turn = 0;
+  const report = { looks: 0, points: 0, error: '', width: 0, height: 0, picture: canvas };   // shown on screen when the marker isn't found
   const pixels = new ImageData(W, H), bytes = new Uint8Array(pixels.data.buffer);
 
   function setup(session, context) {
@@ -27,7 +28,7 @@ export async function createMarkerReader(targetsUrl) {
       uniform float tall; out vec2 uv;
       void main() { vec2 p = vec2(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1.); uv = vec2(p.x, -p.y * tall) * .5 + .5; gl_Position = vec4(p, 0, 1); }`);
     shader(gl.FRAGMENT_SHADER, `#version 300 es
-      precision mediump float; uniform sampler2D pic; in vec2 uv; out vec4 col;
+      precision highp float; uniform highp sampler2D pic; in vec2 uv; out vec4 col;
       void main() { col = uv.y < 0. || uv.y > 1. ? vec4(0, 0, 0, 1) : vec4(texture(pic, uv).rgb, 1); }`);
     gl.linkProgram(program); scaleLoc = gl.getUniformLocation(program, 'tall'); vao = gl.createVertexArray();
     const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, W, H);
@@ -36,7 +37,7 @@ export async function createMarkerReader(targetsUrl) {
   }
 
   function copyPicture(view) {   // the camera texture only exists during this frame
-    const { width, height } = view.camera, tall = (H / height) * (width / W);
+    const { width, height } = Object.assign(report, { width: view.camera.width, height: view.camera.height }), tall = (H / height) * (width / W);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, W, H);
     for (const x of [gl.BLEND, gl.DEPTH_TEST, gl.CULL_FACE, gl.SCISSOR_TEST, gl.STENCIL_TEST]) gl.disable(x);
     gl.colorMask(true, true, true, true); gl.useProgram(program); gl.bindVertexArray(vao); gl.uniform1f(scaleLoc, tall);
@@ -70,6 +71,7 @@ export async function createMarkerReader(targetsUrl) {
       }
       if (!m) {   // look for it from scratch: the middle of the picture every other time, else around it
         const { featurePoints } = turn++ % 2 ? mind.cropDetector.detectMoving(picture) : mind.cropDetector.detect(picture);
+        report.points = featurePoints.length;
         const found = await mind._workerMatch(featurePoints, [0]);
         if (found.targetIndex === 0) m = await mind._trackAndUpdate(picture, found.modelViewTransform, 0);
       }
@@ -83,14 +85,15 @@ export async function createMarkerReader(targetsUrl) {
   }
 
   return {
-    setup, forget() { last = null; },
+    setup, report, forget() { last = null; },
     /* Call every frame. Starts a search when the last one is done. onResult gets null when there is no marker. */
     read(view, metresPerWidth, onResult) {
       if (busy) return false;
-      busy = true;
-      copyPicture(view);
+      busy = true; report.looks++;
+      const failed = e => { console.error(e); report.error = e.message; last = null; };
+      try { copyPicture(view); } catch (e) { failed(e); busy = false; return true; }   // one bad frame must not stop the search
       search(new THREE.Matrix4().fromArray(view.transform.matrix), metresPerWidth)
-        .then(onResult).catch(e => { console.error(e); last = null; }).finally(() => { busy = false; });
+        .then(onResult).catch(failed).finally(() => { busy = false; });
       return true;   // we used the page's WebGL context, so three.js has to reset its state
     },
   };
