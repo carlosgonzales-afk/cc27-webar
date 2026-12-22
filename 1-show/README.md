@@ -1,12 +1,18 @@
 # 1. Show: Colourway switcher (CC27 WebAR test)
 
-Open the page on a phone, allow the camera and point it at the CC27 marker. A 3D shoe stands on the marker, slowly turning. Tap the colour swatches to restyle it live. It works the same on iPhone and Android, because the tracking runs inside the web page and doesn't hand over to Apple's or Google's AR viewer.
+Open the page on a phone, allow the camera and point it at the CC27 marker. A 3D shoe appears, slowly turning. Tap the colour swatches to restyle it live.
+
+Two versions, picked automatically:
+
+- **`index.html`**: Androids with Google AR (WebXR and ARCore). The marker sets the spot and Google AR holds the shoe there, so people can walk round it, get close and change its size.
+- **`basic.html`**: iPhones and other Androids. The shoe follows the marker. It is held with the motion sensors when the marker is out of view, so it drifts if you walk.
 
 ## Marker upright or flat
 
-The switch above the colours picks how the marker is placed:
-- **Upright** (default): the marker stands up, e.g. on an open laptop screen, a table card or a poster. The shoe stands on the table in front of it, so looking straight at the marker shows the shoe from the side. Tracking works best when you look at the marker straight on, so this gives the best side view.
-- **Flat**: the marker lies on the table and the shoe stands on top of it. Best seen from above. At low side angles the marker gets too squashed to track.
+- **Upright**, e.g. on an open laptop screen or a table card: the shoe stands on the table in front of it.
+- **Flat**: the shoe stands on top of it. Best for walking all the way round. Look down at the marker from above to start.
+
+`index.html` works out which it is. `basic.html` has a switch for it.
 
 ## Testing without printing
 
@@ -16,7 +22,8 @@ Open `marker.html` (or `marker.png`) full-screen on a laptop, tablet or second p
 
 1. **QR code**: just a link to this page.
 2. **Camera**: the browser shows the live camera feed (needs HTTPS and permission).
-3. **Tracking**: MindAR (free, open source) finds the marker in each frame and works out its position and angle. `targets.mind` is the marker's compiled "fingerprint".
+3. **Finding the marker**: MindAR (free, open source) finds it in the camera picture. `targets.mind` is the marker's compiled "fingerprint".
+   In `index.html` the picture comes from Google AR (WebXR `camera-access`), see `marker-reader.js`. It fits one spot and one marker size to all the views together. The size is measured from how far the phone moved, so any screen size works. If the marker is moved, the shoe follows.
 4. **3D**: three.js draws `models/shoe.glb` locked onto the marker.
 5. **Colours**: each swatch recolours the shoe's materials by name (upper, band, midsole, sole, collar, laces).
 
@@ -24,7 +31,9 @@ Open `marker.html` (or `marker.png`) full-screen on a laptop, tablet or second p
 
 | File | What it is |
 |---|---|
-| `index.html` | The experience. Colourways and settings are at the top of the script. |
+| `index.html` | The experience on Google AR. Colourways and settings (size, turning speed) are at the top of the script. |
+| `marker-reader.js` | Finds the marker in Google AR's camera picture |
+| `basic.html` | The version for other phones. It has its own copy of the colourways and settings. |
 | `marker.html`, `marker.png` | The marker, to show on a screen or print |
 | `targets.mind` | Compiled marker used for tracking |
 | `models/shoe.glb` | Placeholder shoe (generic, no logos) |
@@ -35,7 +44,7 @@ Open `marker.html` (or `marker.png`) full-screen on a laptop, tablet or second p
 
 1. Export a GLB from Blender (File > Export > glTF 2.0, "glTF Binary").
 2. Give the materials you want to recolour clear names, e.g. `upper`, `sole`.
-3. Replace `models/shoe.glb` and edit the `COLOURWAYS` list so its `parts` use your material names.
+3. Replace `models/shoe.glb` and edit the `COLOURWAYS` list in both pages so its `parts` use your material names.
 4. Keep it under about 5 MB.
 
 ## Use a different marker
@@ -46,8 +55,13 @@ Choose a detailed, high-contrast image (no plain areas, no repeating pattern), c
 
 Upload the whole folder to an HTTPS host (e.g. GitHub Pages), then point a QR code at the address.
 
+## Good to know
+
+- After using WebGL outside three.js, call `giveBackToThree()`, not just `resetState()`. Otherwise the shoe is drawn on the page's own canvas and never shows in Google AR.
+- Add `?info` to the address to debug: if the marker isn't found within 8 seconds, it shows the picture being searched and any error.
+
 ## Known limits
 
-- Hold-in-place tested with a simulated camera and simulated motion sensor; the marker version itself was confirmed working on a real phone.
-- When the marker is lost, the shoe is held at its last position and counter-rotated using the phone's motion sensors, so it stays put when you turn or tilt the phone. It cannot follow you walking around (that needs world tracking, which free browser libraries do not offer on iPhone), so it drifts if you move a lot. Seeing the marker again re-locks it. On iPhone, allow "Motion & Orientation" access when asked.
+- Google AR version: works well on a Samsung. No other phone tried yet.
+- Basic version: can't follow you walking. On iPhone, allow "Motion & Orientation" access when asked.
 - Placeholder model is deliberately simple.
