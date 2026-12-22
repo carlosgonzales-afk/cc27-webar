@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>CC27 colourway switcher: walk-around test</title>
+<style>
+  :root { --ink:#f4f4f4; --bg:#111; --accent:#ff5a1f; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font:16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow:hidden;
+    -webkit-user-select:none; user-select:none; touch-action:none; }
+  #gl { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  .panel { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:18px; padding:24px; text-align:center; background:var(--bg); z-index:20; }
+  .panel h1 { font-size:44px; line-height:1.05; margin:0; }
+  .panel p { max-width:32ch; margin:0; opacity:.85; }
+  button, .main { font:inherit; font-weight:700; border:0; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+  button:focus-visible, a:focus-visible { outline:3px solid #fff; outline-offset:3px; }
+  .main { font-size:18px; border-radius:999px; padding:14px 32px; min-height:48px; background:var(--accent); color:#111; text-decoration:none; }
+  #err { color:var(--accent); }
+  #tip { position:fixed; left:0; right:0; top:max(20px, env(safe-area-inset-top)); z-index:10; text-align:center;
+    font-weight:700; font-size:18px; text-shadow:0 1px 5px #000; padding:0 24px; pointer-events:none; }
+  #bar { position:fixed; left:0; right:0; bottom:0; z-index:10; display:flex; flex-direction:column; align-items:center;
+    gap:12px; padding:16px 16px max(18px, env(safe-area-inset-bottom)); background:linear-gradient(#0000, #000b 45%); }
+  #name { font-weight:700; font-size:18px; }
+  #swatches { display:flex; gap:14px; }
+  .sw { width:52px; height:52px; border-radius:50%; border:3px solid #fff3; padding:0; box-shadow:0 2px 8px #0008; }
+  .sw[aria-pressed="true"] { border-color:#fff; transform:scale(1.12); }
+  .row { display:flex; gap:8px; width:100%; max-width:420px; }
+  .small { flex:1; font-size:14px; padding:10px; border-radius:12px; background:#0009; color:#fff; min-height:44px; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="ui">   <!-- everything on top of the camera picture -->
+<div class="panel" id="start">
+  <h1>Pick your<br>colourway</h1>
+  <p id="intro">Put a shoe on a table or the floor. Walk round it, get close, and tap the colours to restyle it.</p>
+  <button class="main" id="go" disabled>Loading…</button>
+  <a class="main" id="marker" href="../1-show/" hidden>Open the marker version</a>
+  <p id="err" role="alert"></p>
+</div>
+<div id="tip" hidden></div>
+<div id="bar" hidden>
+  <div id="name"></div>
+  <div id="swatches"></div>
+  <div class="row">
+    <button class="small" id="smaller">Smaller</button>
+    <button class="small" id="bigger">Bigger</button>
+    <button class="small" id="move">Move it</button>
+  </div>
+</div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "../3-floor/lib/three/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from '../3-floor/lib/three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from '../3-floor/lib/three/addons/environments/RoomEnvironment.js';
+
+/* ===== Settings ===== */
+const MODEL_URL = '../1-show/models/shoe.glb';   // material names must match the "parts" keys below
+const SHOE_LENGTH = 0.30;                        // metres: real size
+const SIZES = [1, 1.5, 2, 3, 4];                 // what Smaller and Bigger step through
+const COLOURWAYS = [
+  { name:'Ember', dot:'#ff5a1f', parts:{ upper:'#ff5a1f', band:'#1fd1ff', midsole:'#ffd400', sole:'#f5f5f5', collar:'#1e1e1e', laces:'#fafafa' } },
+  { name:'Volt',  dot:'#d4ff00', parts:{ upper:'#1e1e1e', band:'#d4ff00', midsole:'#d4ff00', sole:'#f5f5f5', collar:'#1e1e1e', laces:'#d4ff00' } },
+  { name:'Cloud', dot:'#f0f0ec', parts:{ upper:'#f0f0ec', band:'#aaaaaa', midsole:'#fafafa', sole:'#3c3c3c', collar:'#c8c8c8', laces:'#fafafa' } },
+  { name:'Ocean', dot:'#143c8c', parts:{ upper:'#143c8c', band:'#ffffff', midsole:'#f0f0f0', sole:'#1fd1ff', collar:'#0a1e50', laces:'#ffffff' } },
+];
+/* ==================== */
+
+const $ = id => document.getElementById(id);
+const tip = t => { $('tip').textContent = t; $('tip').hidden = !t; };
+
+/* ---------- Scene ---------- */
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.02, 30);
+let renderer;
+const ring = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.15, 48),
+  new THREE.MeshBasicMaterial({ color: 0xff5a1f, transparent: true, opacity: 0.95, depthWrite: false }));
+ring.rotation.x = -Math.PI / 2; ring.visible = false;
+const shoe = new THREE.Group(); shoe.visible = false;
+scene.add(ring, shoe, new THREE.HemisphereLight(0xffffff, 0x554433, 0.8));
+const sun = new THREE.DirectionalLight(0xfff4e8, 1.4); sun.position.set(1, 3, 2); scene.add(sun);
+
+// soft contact shadow, so it looks like it is standing on the surface
+const c = document.createElement('canvas'); c.width = c.height = 128;
+const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+gr.addColorStop(0, '#000b'); gr.addColorStop(0.5, '#0005'); gr.addColorStop(1, '#0000');
+g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
+  new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.001; shoe.add(shadow);
+
+let model, materials = {}, flash = 0, sizeStep = 0;
+const modelLoad = new GLTFLoader().loadAsync(MODEL_URL).then(({ scene: obj }) => {
+  obj.traverse(o => { if (o.isMesh) (materials[o.material.name] ??= []).push(o.material); });
+  const box = new THREE.Box3().setFromObject(obj), size = box.getSize(new THREE.Vector3()), mid = box.getCenter(new THREE.Vector3());
+  const s = SHOE_LENGTH / Math.max(size.x, size.z, 1e-6);
+  obj.scale.setScalar(s); obj.position.set(-mid.x * s, -box.min.y * s, -mid.z * s);
+  shadow.scale.set(size.x * s * 1.35, size.z * s * 1.6, 1);
+  model = new THREE.Group(); model.add(obj); shoe.add(model);
+  applyColourway(0); flash = 0;
+});
+
+function applyColourway(i) {
+  for (const [part, col] of Object.entries(COLOURWAYS[i].parts)) materials[part]?.forEach(m => m.color.set(col));
+  $('name').textContent = COLOURWAYS[i].name;
+  document.querySelectorAll('.sw').forEach((b, j) => b.setAttribute('aria-pressed', j === i));
+  flash = 1;   // small hop when the colour changes
+}
+COLOURWAYS.forEach((cw, i) => {
+  const b = document.createElement('button'); b.className = 'sw'; b.style.background = cw.dot; b.setAttribute('aria-label', cw.name);
+  b.addEventListener('click', () => applyColourway(i)); $('swatches').append(b);
+});
+const setSize = step => {
+  sizeStep = THREE.MathUtils.clamp(step, 0, SIZES.length - 1); shoe.scale.setScalar(SIZES[sizeStep]);
+  $('smaller').disabled = sizeStep === 0; $('bigger').disabled = sizeStep === SIZES.length - 1;
+  for (const b of [$('smaller'), $('bigger')]) b.style.opacity = b.disabled ? 0.4 : 1;
+};
+setSize(0);
+$('smaller').addEventListener('click', () => setSize(sizeStep - 1));
+$('bigger').addEventListener('click', () => setSize(sizeStep + 1));
+$('move').addEventListener('click', () => startPlacing());
+
+/* ---------- Placing ----------
+   The phone finds the table or floor. Once placed, the shoe is never turned or moved by us:
+   the phone's own tracking moves the camera, so people can walk round it. */
+let state = 'menu', hit = null, anchor = null, wantAnchor = false, tracked = false;
+function startPlacing() {
+  state = 'placing'; shoe.visible = false; $('bar').hidden = true;
+  anchor?.delete(); anchor = null; wantAnchor = false;
+}
+function place() {
+  if (state !== 'placing' || !hit || !model) return;
+  state = 'placed'; ring.visible = false; $('bar').hidden = false; tip('');
+  shoe.position.setFromMatrixPosition(hit.matrix);
+  // side view towards you: the best angle of a shoe
+  shoe.rotation.y = Math.atan2(camera.position.x - shoe.position.x, camera.position.z - shoe.position.z);
+  shoe.visible = true; flash = 1;
+  wantAnchor = true;
+}
+
+/* ---------- Google AR (WebXR) ---------- */
+const clock = new THREE.Clock(), up = new THREE.Vector3(), m = new THREE.Matrix4();
+async function start(sessionPromise) {
+  const session = await sessionPromise;
+  session.addEventListener('end', () => location.reload());   // back button: return to the start screen
+  renderer = new THREE.WebGLRenderer({ canvas: $('gl'), alpha: true, antialias: true });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(renderer), 0.04).texture;
+  renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local');
+  await Promise.all([renderer.xr.setSession(session), modelLoad]);
+  const hits = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
+  $('ui').addEventListener('beforexrselect', e => { if (e.target.closest('button')) e.preventDefault(); });   // buttons don't place the shoe
+  session.addEventListener('select', place);
+  $('start').hidden = true; startPlacing();
+  renderer.setAnimationLoop((time, frame) => {
+    if (!frame) return;
+    const dt = Math.min(clock.getDelta(), 0.1), space = renderer.xr.getReferenceSpace(), pose = frame.getViewerPose(space);
+    tracked = !!pose && !pose.emulatedPosition;
+    if (state === 'placing') {
+      hit = null;
+      if (pose) for (const result of frame.getHitTestResults(hits)) {
+        const p = result.getPose(space); if (!p) continue;
+        m.fromArray(p.transform.matrix); up.setFromMatrixColumn(m, 1);
+        if (up.y > 0.9 && p.transform.position.y < pose.transform.position.y - 0.15) { hit = { matrix: m.clone() }; break; }   // flat and below the phone
+      }
+      ring.visible = !!hit;
+      if (hit) { ring.position.setFromMatrixPosition(hit.matrix); ring.position.y += 0.003; ring.scale.setScalar(SIZES[sizeStep]); }
+      tip(hit ? 'Tap to put the shoe here' : 'Point at a table or the floor and slowly move your phone');
+    } else {
+      if (wantAnchor && pose && frame.createAnchor) {   // only allowed while a frame is being drawn, so not in the tap itself
+        wantAnchor = false; const spot = shoe.position.clone();
+        frame.createAnchor(new XRRigidTransform(spot), space).then(a => {
+          if (state === 'placed' && spot.equals(shoe.position) && !anchor) anchor = a; else a.delete();
+        }).catch(e => console.warn('no anchor', e));
+      }
+      const p = anchor && frame.getPose(anchor.anchorSpace, space);   // the phone keeps correcting this spot
+      if (p) shoe.position.copy(p.transform.position);
+      tip(tracked ? '' : 'Tracking is weak. Slow down and point at the table or floor');
+    }
+    flash = Math.max(0, flash - dt * 3);
+    if (model) model.position.y = Math.sin((1 - flash) * Math.PI) * flash * 0.06;
+    renderer.render(scene, camera);
+  });
+}
+
+/* ---------- Start ---------- */
+const supported = await (navigator.xr?.isSessionSupported('immersive-ar').catch(() => false) ?? false);
+if (supported) { $('go').disabled = false; $('go').textContent = 'Start'; }
+else {   // iPhone, or Android without Google AR
+  $('go').hidden = true; $('marker').hidden = false;
+  $('intro').textContent = 'This version needs Google AR, which this phone or browser does not offer. On Android, try Chrome. On iPhone, use the marker version.';
+}
+$('go').addEventListener('click', () => {
+  $('go').disabled = true; $('go').textContent = 'Starting…';
+  start(navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'dom-overlay'],
+    optionalFeatures: ['anchors'], domOverlay: { root: $('ui') } })).catch(e => {
+    console.error(e);
+    $('err').textContent = 'AR could not start. Allow camera access for this site, then reload the page.';
+    $('go').textContent = 'Start';
+  });
+});
+
+window.__guide = { get renderer() { return renderer; }, get state() { return state; }, get anchor() { return !!anchor; }, camera, shoe, place, materials };   // for testing
+</script>
+</body>
+</html>
