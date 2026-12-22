@@ -9,13 +9,13 @@ Open the page on a phone and tap Play. Balls fall from the sky all around you. A
 3. **Ring**: fixed in front of the phone. A ball counts as caught when it appears inside the ring.
 4. **Arrows**: the orange edges show that balls are falling to your left or right, off screen.
 
-It works the same on iPhone and Android. iPhone asks for "motion and orientation" access when you tap Play.
+It is designed to work the same on iPhone and Android, but hasn't been tried on an iPhone yet. iPhone asks for "motion and orientation" access when you tap Play.
 
 ## Limits
 
 - It follows you **turning and tilting**, not **walking**. Stepping sideways does not move the ring past the balls. Following walking needs world tracking (SLAM), which free tools only offer on Android, or a paid platform such as Zappar.
 - The balls aren't fixed to anything real (floor, table), they just float in the space around you.
-- On a laptop (no motion sensor) you can drag the screen to look around, for testing only.
+- Without motion sensors (a laptop, or a phone where they were refused) you drag the screen to look around. The game says so at the bottom.
 
 ## Settings
 

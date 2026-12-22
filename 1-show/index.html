@@ -100,7 +100,7 @@ const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
   new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
 shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.001; shoe.add(shadow);
 
-let model, materials = {}, flash = 0, sizeStep = 0;
+let model, materials = {}, flash = 0, sizeStep = 0, size = 1;   // size eases towards SIZES[sizeStep]
 const modelLoad = new GLTFLoader().loadAsync(MODEL_URL).then(({ scene: obj }) => {
   obj.traverse(o => { if (o.isMesh) (materials[o.material.name] ??= []).push(o.material); });
   const box = new THREE.Box3().setFromObject(obj), size = box.getSize(new THREE.Vector3()), mid = box.getCenter(new THREE.Vector3());
@@ -122,7 +122,7 @@ COLOURWAYS.forEach((cw, i) => {
   b.addEventListener('click', () => applyColourway(i)); $('swatches').append(b);
 });
 const setSize = step => {
-  sizeStep = THREE.MathUtils.clamp(step, 0, SIZES.length - 1); shoe.scale.setScalar(SIZES[sizeStep]);
+  sizeStep = THREE.MathUtils.clamp(step, 0, SIZES.length - 1);
   $('smaller').disabled = sizeStep === 0; $('bigger').disabled = sizeStep === SIZES.length - 1;
   for (const b of [$('smaller'), $('bigger')]) b.style.opacity = b.disabled ? 0.4 : 1;
 };
@@ -160,9 +160,8 @@ function onMarker({ detail }) {   // detail.from: where the phone was when it sa
   if (flat) ahead.set(0, 1, 0).applyQuaternion(q).negate(); else ahead.copy(normal);
   ahead.y = 0; ahead.normalize();
   const newYaw = Math.atan2(ahead.x, ahead.z);
-  // flat: standing on the marker. upright: on the table in front of it, far enough to spin without touching the screen
   want.copy(centre);
-  if (!flat) want.addScaledVector(ahead, width * (0.05 + 0.5 * SIZES[sizeStep])).y -= width * 0.55;
+  if (!flat) want.y -= width * 0.55;              // upright: the foot of the marker. update() stands the shoe in front of it
   const off = samples ? want.distanceTo(spot) / width : 0;
   samples++;
   // quick average at first, then small nudges. A slanted view counts for less.
@@ -236,7 +235,10 @@ function showCheck() {
 const clock = new THREE.Clock();
 function update() {
   const dt = Math.min(clock.getDelta(), 0.1);
-  shoe.position.copy(spot); shoe.rotation.y = yaw; shoe.scale.setScalar(SIZES[sizeStep] * spotWidth);
+  size += (SIZES[sizeStep] - size) * Math.min(1, dt * 10);
+  shoe.position.copy(spot); shoe.rotation.y = yaw; shoe.scale.setScalar(size * spotWidth);
+  // upright marker: far enough in front to spin without touching the screen, at any size
+  if (!flat) shoe.position.addScaledVector(ahead.set(Math.sin(yaw), 0, Math.cos(yaw)), spotWidth * (0.05 + 0.5 * size));
   flash = Math.max(0, flash - dt * 3);
   if (model) {   // slow turn and float, on the spot
     const t = clock.elapsedTime;

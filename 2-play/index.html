@@ -49,7 +49,6 @@
   <p>Balls fall from the sky all around you. Move your phone to get them inside the ring. You have 20 seconds.</p>
   <p>Stand where you can turn around safely. No marker needed.</p>
   <button id="go">Play</button>
-  <p id="err" style="color:var(--accent)"></p>
 </div>
 
 <div class="panel see" id="end" style="display:none">
@@ -208,12 +207,15 @@ function popText(ball, text) {
 
 /* ---------- Game loop ---------- */
 let state = 'menu', score = 0, timeLeft = GAME_SECONDS, elapsed = 0, spawnTimer = 0, ringPulse = 0;
-let best = +(localStorage.getItem('cc27-catch-best') || 0);
+let best = 0; try { best = +(localStorage.getItem('cc27-catch-best') || 0); } catch {}   // storage can be blocked
 const clock = new THREE.Clock();
 
 function tick() {
   const dt = Math.min(clock.getDelta(), 0.05);
   updateCamera(dt);
+  const help = (haveSensor ? 'Turn and tilt your phone to catch them' : 'No motion sensors, so drag the screen to look around')
+    + (haveCamera ? '' : '. Camera is off: allow it for this site and reload');
+  if ($('tip').textContent !== help) $('tip').textContent = help;
 
   if (state === 'playing') {
     elapsed += dt; timeLeft = Math.max(0, GAME_SECONDS - elapsed);
@@ -272,24 +274,25 @@ function countdown() {
     n--;
     if (n > 0) { c.textContent = n; beep(520); return; }
     clearInterval(iv); c.textContent = 'Go!'; beep(1040, 0.15);
-    setTimeout(() => { c.style.display = 'none'; $('tip').style.display = 'none'; }, 600);
+    setTimeout(() => { c.style.display = 'none'; if (haveSensor && haveCamera) $('tip').style.display = 'none'; }, 600);
     state = 'playing';
   }, 800);
 }
 
 function endGame() {
   state = 'over'; beep(440, 0.3, 0.2);
-  if (score > best) { best = score; localStorage.setItem('cc27-catch-best', best); }
+  if (score > best) { best = score; try { localStorage.setItem('cc27-catch-best', best); } catch {} }
   $('final').textContent = score;
   $('best').textContent = 'Best on this phone: ' + best;
   $('end').style.display = 'flex';
 }
 
+let haveCamera = false;
 async function startCamera() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment',
       width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-    $('cam').srcObject = stream; await $('cam').play();
+    $('cam').srcObject = stream; await $('cam').play(); haveCamera = true;
   } catch (e) {
     console.warn('No camera, playing without it', e);   // still playable on a laptop
   }
@@ -301,11 +304,16 @@ $('go').addEventListener('click', async () => {
   const perm = (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission)
     ? DeviceOrientationEvent.requestPermission().catch(() => 'denied') : Promise.resolve('granted');
   try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch {}
-  const [p] = await Promise.all([perm, startCamera()]);
-  if (p !== 'granted') $('err').textContent = 'Motion sensors were not allowed, so drag to look around instead.';
+  await Promise.all([perm, startCamera()]);
   $('start').style.display = 'none';
   renderer.setAnimationLoop(tick);
   countdown();
+});
+// coming back from another app or a call: phones may have paused the camera and the sound
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (haveCamera) $('cam').play().catch(() => {});
+  audio?.resume().catch(() => {});
 });
 $('again').addEventListener('click', () => { $('end').style.display = 'none'; countdown(); });
 

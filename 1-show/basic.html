@@ -188,6 +188,7 @@ async function askSensorPermission() {
 
 async function start() {
   $('go').disabled = true; $('go').textContent = 'Starting…';
+  $('ar').replaceChildren(); materials = {};   // clear what a failed try left behind
   const mindar = new MindARThree({ container: $('ar'), imageTargetSrc: TARGETS_URL, uiScanning: 'no',
     filterMinCF: 0.0001, filterBeta: 0.001 });
   ({ renderer, scene, camera } = mindar);
@@ -231,7 +232,9 @@ $('go').addEventListener('click', () => {
   const perm = askSensorPermission();   // start the iOS prompt inside the tap
   perm.then(start).catch(e => {
     console.error(e);
-    $('err').textContent = 'Could not start: ' + (e.message || e) + '. Check camera permission and that the page is on HTTPS.';
+    // MindAR gives no reason when the camera is refused
+    $('err').textContent = e ? 'Could not start: ' + (e.message || e) + '. Reload the page to try again.'
+      : 'The camera could not start. Allow camera access for this site, then try again.';
     $('go').disabled = false; $('go').textContent = 'Try again';
   });
 });

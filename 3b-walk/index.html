@@ -120,8 +120,9 @@ const forced = new URLSearchParams(location.search).get('tracking') === 'browser
   });
 function loadEngine() {   // about 2 MB, so only where it is needed
   const add = (src, data = {}) => { const el = document.createElement('script'); Object.assign(el.dataset, data); el.src = src; document.head.append(el); return el; };
-  add('lib/xrextras/xrextras.js').onload = () => { extrasLoaded = true; enableStart(); };
-  add('lib/8thwall/xr.js', { preloadChunks: 'slam' });
+  const extras = add('lib/xrextras/xrextras.js'), engine = add('lib/8thwall/xr.js', { preloadChunks: 'slam' });
+  extras.onload = () => { extrasLoaded = true; enableStart(); };
+  extras.onerror = engine.onerror = () => fail('The AR could not load. Check your connection, then reload the page.');
 }
 
 /* ---------- Scene content (the engine creates the renderer, scene and camera) ---------- */
@@ -154,8 +155,8 @@ const modelLoad = new Promise(resolve => {
     guide.add(modelRoot);
     mixer = new THREE.AnimationMixer(modelRoot);
     for (const clip of gltf.animations) actions[clip.name] = mixer.clipAction(clip);
-    resolve();
-  }, undefined, e => { console.error(e); $('err').textContent = 'Could not load the guide model.'; resolve(); });
+    resolve(); enableStart();
+  }, undefined, e => { console.error(e); fail('The guide could not load. Check your connection, then reload the page.'); });
 });
 
 function play(name, fade = 0.4, once = false) {
@@ -169,22 +170,29 @@ const IDLE = 'Idle_12', TALK = 'Talk_with_Left_Hand_on_Hip';
 
 /* ---------- Voice and captions ---------- */
 const voice = $('voice');
-let speaking = null;
+let speaking = null, silent = 0;
 function say(line, btn) {
   document.querySelectorAll('.q').forEach(b => b.classList.toggle('on', b === btn));
   $('capText').textContent = line.text; $('caption').style.display = 'block';
-  speaking = line.id;
+  speaking = line.id; clearTimeout(silent);
   voice.pause(); voice.src = ASSETS + 'audio/' + line.id + '.mp3?v=' + AUDIO_VERSION; voice.currentTime = 0;
-  voice.play().catch(err => console.warn('audio', err));
+  voice.play().catch(e => { if (e.name !== 'AbortError' && speaking === line.id) noSound(); });
   play(TALK);
 }
-voice.addEventListener('ended', () => {
-  speaking = null; play(IDLE, 0.6);
+voice.addEventListener('ended', doneSpeaking);
+function doneSpeaking() {
+  clearTimeout(silent); speaking = null; play(IDLE, 0.6);
   document.querySelectorAll('.q').forEach(b => b.classList.remove('on'));
   setTimeout(() => { if (!speaking) $('caption').style.display = 'none'; }, 1500);
   $('menu').style.display = 'flex';
-});
-voice.addEventListener('error', () => { console.warn('missing audio for', speaking); voice.dispatchEvent(new Event('ended')); });
+}
+// The clip is blocked or missing: leave the words up long enough to read, then carry on as normal
+function noSound() {
+  if (!speaking) return;
+  console.warn('no sound for', speaking); clearTimeout(silent);
+  silent = setTimeout(doneSpeaking, 1500 + $('capText').textContent.length * 55);
+}
+voice.addEventListener('error', noSound);
 
 for (const line of QUESTIONS) {
   const b = document.createElement('button'); b.className = 'q'; b.textContent = line.q;
@@ -245,7 +253,7 @@ const tip = (t, progress = -1) => {
 
 function startPlacing() {
   state = mode === 'browser' ? 'floor' : 'placing';
-  waitingSince = performance.now(); voice.pause(); speaking = null;
+  waitingSince = performance.now(); voice.pause(); speaking = null; clearTimeout(silent);
   floorGuesses = []; settled = false; downSince = 0;
   guide.visible = reticle.visible = false; anchor?.delete?.(); anchor = null;
   $('menu').style.display = 'none'; $('caption').style.display = 'none';
@@ -372,7 +380,7 @@ function fail(msg) { $('err').textContent = msg; $('start').style.display = 'fle
 
 /* ---------- Start ---------- */
 function enableStart() {
-  const ok = mode === 'native' || (mode === 'browser' && engineLoaded && extrasLoaded);
+  const ok = modelRoot && (mode === 'native' || (mode === 'browser' && engineLoaded && extrasLoaded));
   $('go').disabled = !ok; $('go').textContent = ok ? 'Start' : 'Loading…';
 }
 addEventListener('xrloaded', () => { engineLoaded = true; enableStart(); }, { once: true });
