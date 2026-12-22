@@ -85,6 +85,7 @@ const QUESTIONS = [
 ];
 
 const $ = id => document.getElementById(id);
+const AUDIO_VERSION = 2;   // bump this after re-recording clips, so phones don't play an old cached copy
 
 /* ---------- three.js scene ---------- */
 const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), alpha: true, antialias: true });
@@ -210,7 +211,7 @@ function say(line, btn) {
   document.querySelectorAll('.q').forEach(b => b.classList.toggle('on', b === btn));
   $('capText').textContent = line.text; $('caption').style.display = 'block';
   speaking = line.id;
-  voice.pause(); voice.src = 'audio/' + line.id + '.mp3'; voice.currentTime = 0;
+  voice.pause(); voice.src = 'audio/' + line.id + '.mp3?v=' + AUDIO_VERSION; voice.currentTime = 0;
   voice.play().catch(err => console.warn('audio', err));
   play(TALK);
 }
@@ -320,7 +321,7 @@ $('go').addEventListener('click', async e => {
   const perm = (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission)
     ? DeviceOrientationEvent.requestPermission().catch(() => 'denied') : Promise.resolve('granted');
   // unlock sound on iPhone: play (silently) straight from this tap
-  voice.src = 'audio/hello.mp3'; voice.muted = true;
+  voice.src = 'audio/hello.mp3?v=' + AUDIO_VERSION; voice.muted = true;
   voice.play().then(() => { voice.pause(); voice.muted = false; voice.currentTime = 0; }).catch(() => { voice.muted = false; });
   const [p] = await Promise.all([perm, startCamera()]);
   if (p !== 'granted') $('err').textContent = 'Motion sensors were not allowed, so drag to look around instead.';
