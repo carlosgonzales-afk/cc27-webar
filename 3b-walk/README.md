@@ -4,14 +4,14 @@ The same life-size guide as `3-floor/`, but with **world tracking**: the page wo
 
 ## Try it
 
-1. Open the page on a phone. On Android with Google's AR support you can choose between two kinds of tracking. On iPhone there is only A.
+1. Open the page on a phone. It picks the best tracking the phone offers. Add `?tracking=browser` to force the fallback.
 2. Tap Start and allow what it asks for.
 3. Point at the floor until it is found, then tap. She appears there, facing you, and never turns or follows.
 4. Walk up to her, then round her. "Smaller" and "Bigger" adjust her size in steps of 4%.
 
-| | A: any phone | B: Google AR |
+| | Fallback | Google AR (preferred) |
 |---|---|---|
-| Runs on | iPhone and Android browsers | Chrome on Android phones that support ARCore |
+| Used on | iPhone, and Androids without Google AR | Chrome on Android phones that support ARCore |
 | Tracking | 8th Wall engine, in the web page | Built into the phone (WebXR and ARCore) |
 | Size | Estimated: assumes the phone is 1.40 m above the floor (`PHONE_HEIGHT`) | Real metres |
 | Floor | The height where most tracked points line up (`findFloor`) | Detected by the phone, tables are ignored |
@@ -20,9 +20,9 @@ The earlier "measured size" mode of the 8th Wall engine was removed: on a Samsun
 
 ## What has been checked
 
-- First version of A: tried on a Samsung. Usable, with drift.
-- Current A: simulated room only. It found the floor to within about 1 cm, also with a plain floor. Drift was **not** measurably better than the first version (up to about 20 cm over a partial walk).
-- B: emulated headset only, to check placing, staying put, facing and size. **Tracking quality needs a real phone.**
+- **Google AR: tested on a real Samsung, held really well.** Chosen as the default for that reason.
+- Fallback: tested on the same Samsung, clearly weaker. In a simulated room she drifted up to about 25 cm over a circle.
+- **iPhone: not tested yet.**
 
 Expect worse results on plain or shiny floors, in dim light, or with people moving through the picture.
 
