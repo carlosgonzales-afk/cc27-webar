@@ -1,4 +1,6 @@
-# 3b. Walk around the guide (tracking test)
+# 3. Floor: life-size guide (final version)
+
+This is the version of game 3 that the menu opens. The old `3-floor/` link and QR code redirect here. The earlier motion-sensor version is kept as `3-floor/gyro.html`, and this page still loads its model, voice clips and three.js from `3-floor/`, so don't delete that folder.
 
 The same life-size guide as `3-floor/`, but with **world tracking**: the page works out where the phone is in the room, so she stays where you put her while you walk up to her and all the way round.
 
