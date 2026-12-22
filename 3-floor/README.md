@@ -15,7 +15,7 @@ It works the same on iPhone and Android. iPhone asks for "motion and orientation
 
 ## Limits
 
-- You can't walk round her: she stays put when you **turn**, but moves with you if you **walk**. Walking round her needs world tracking (SLAM): free only on Android, or a paid platform such as Zappar on both.
+- You can't walk round her: she stays put when you **turn**, but moves with you if you **walk**. Walking round her needs world tracking (SLAM): see the test in `3b-walk/`.
 - Her mouth does not move when she talks (the model has no face shapes for lip sync).
 - The floor is a guess, so she can look slightly too high or low on some people's phones.
 - On iPhone, check the sound with the silent switch both on and off (not tested yet).
