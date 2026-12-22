@@ -2,7 +2,7 @@
    MindAR does the recognising. We run its steps ourselves instead of its video loop, because every
    result has to be paired with where the phone was at the moment that picture was taken. */
 import * as THREE from 'three';
-import { Controller } from '../1-show/lib/mindar/mindar-image.prod.js';
+import { Controller } from './lib/mindar/mindar-image.prod.js';
 
 const W = 480, H = 1040;   // size of the picture we search. Bigger sees further, but is slower
 const FLIP = new THREE.Matrix4().makeScale(1, -1, -1);   // MindAR's camera looks down +z with y down, WebXR's down -z with y up
@@ -107,12 +107,12 @@ const toRows = ({ elements: e }) => [0, 1, 2].map(i => [e[i], e[i + 4], e[i + 8]
    Every sighting says: centre = from + size * ray. We fit the one centre and size that suit all sightings
    from all sides together, so a single slanted view can't drag the shoe about. */
 export function createMarkerFit(guess) {
-  let views = [], size = guess, trust = 0.02, odd = 0, spread = 0;   // trust: how far (m) the phone must move before we believe the fit over the guess
-  const centre = new THREE.Vector3(), v = new THREE.Vector3();
+  let views = [], size = guess, trust = 0.02, spread = 0, odd = 0, oddSince = 0;   // trust: how far (m) the phone must move before we believe the fit over the guess
+  const centre = new THREE.Vector3(), v = new THREE.Vector3(), oddSpot = new THREE.Vector3(), facing = new THREE.Vector3();
   function fit() {
     const f = new THREE.Vector3(), r = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3();
     let sum = 0, ff = 0, fr = 0;
-    for (const s of views) { s.w = 1 / s.ray.lengthSq(); sum += s.w; f.addScaledVector(s.from, s.w); r.addScaledVector(s.ray, s.w); }   // close-ups count for more
+    for (const s of views) { s.w = s.straight ** 4 / s.ray.lengthSq(); sum += s.w; f.addScaledVector(s.from, s.w); r.addScaledVector(s.ray, s.w); }   // close and straight views count for more
     f.divideScalar(sum); r.divideScalar(sum);
     for (const s of views) { a.subVectors(s.from, f); b.subVectors(s.ray, r); ff += a.lengthSq() * s.w / sum; fr -= a.dot(b) * s.w / sum; }
     size = THREE.MathUtils.clamp((trust ** 2 + ff) / Math.max(trust ** 2 / guess + fr, 1e-6), 0.04, 2);
@@ -121,17 +121,22 @@ export function createMarkerFit(guess) {
   return {
     centre, get size() { return size; },
     get sure() { return spread > 0.12; },
-    add({ from, ray }) {
-      const gap = v.copy(from).addScaledVector(ray, size).distanceTo(centre);
-      odd = views.length && gap > 0.05 + 0.08 * ray.length() * size ? odd + 1 : 0;
-      if (odd > 8) {   // the marker was moved, or Google AR lost its bearings: start again, but keep the size we measured
-        if (this.sure) { guess = size; trust = 0.15; }
-        views = []; odd = 0;
-      }
+    /* Returns false for a reading we don't use. The caller should then search from scratch, not build on it. */
+    add({ from, ray, rotation }) {
+      const straight = Math.abs(facing.set(0, 0, 1).applyQuaternion(rotation).dot(v.copy(ray).normalize()));   // 1 = seen straight on, 0 = edge-on
+      if (straight < (this.sure ? 0.5 : 0.35)) return false;   // slanted views are unreliable, and we don't need them once we know the spot
+      v.copy(from).addScaledVector(ray, size);
+      if (views.length && v.distanceTo(centre) > 0.05 + 0.08 * ray.length() * size) {
+        // disagrees with what we know. Believe it only if fresh readings keep pointing to the same new spot
+        if (!odd || v.distanceTo(oddSpot) > 0.1) { odd = 0; oddSince = performance.now(); }
+        odd++; oddSpot.copy(v);
+        if (odd < (this.sure ? 9 : 4) || performance.now() - oddSince < (this.sure ? 1000 : 400)) return false;
+        this.restart();   // the marker was moved, or Google AR lost its bearings
+      } else odd = 0;
       const near = views.find(s => s.from.distanceTo(from) < 0.03);
-      if (!near) { views.push({ from: from.clone(), ray: ray.clone(), n: 1 }); if (views.length > 150) views.shift(); }
+      if (!near) { views.push({ from: from.clone(), ray: ray.clone(), straight, n: 1 }); if (views.length > 150) views.shift(); }
       else if (near.n < 10) { near.n++; near.from.lerp(from, 1 / near.n); near.ray.lerp(ray, 1 / near.n); }
-      fit();
+      fit(); return true;
     },
     shift(by) { for (const s of views) s.from.add(by); centre.add(by); },   // Google AR corrected its map
     restart() { if (this.sure) { guess = size; trust = 0.15; } views = []; odd = 0; },

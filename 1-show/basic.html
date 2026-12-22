@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>CC27 colourway switcher</title>
+<style>
+  :root { --ink:#f4f4f4; --bg:#111; --accent:#ff5a1f; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font:16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow:hidden; }
+  #ar { position:fixed; inset:0; }
+  .panel { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:18px; padding:24px; text-align:center; background:var(--bg); z-index:20; }
+  .panel h1 { font-size:40px; line-height:1.05; margin:0; }
+  .panel p { max-width:32ch; margin:0; opacity:.85; }
+  .panel a { color:var(--accent); }
+  button { font:inherit; font-weight:700; font-size:18px; border:0; border-radius:999px; padding:14px 32px;
+    min-height:48px; background:var(--accent); color:#111; cursor:pointer; }
+  button:focus-visible { outline:3px solid #fff; outline-offset:3px; }
+  #hint { position:fixed; left:0; right:0; top:max(16px, env(safe-area-inset-top)); text-align:center; z-index:10;
+    display:none; font-weight:600; text-shadow:0 1px 4px #000; padding:0 16px; }
+  .bar { position:fixed; left:0; right:0; bottom:0; z-index:10; display:none; flex-direction:column; align-items:center;
+    gap:10px; padding:16px 16px max(18px, env(safe-area-inset-bottom)); background:linear-gradient(#0000, #000b 45%); }
+  #name { font-weight:700; font-size:18px; }
+  .swatches { display:flex; gap:14px; }
+  .sw { width:52px; height:52px; border-radius:50%; border:3px solid #fff3; padding:0; box-shadow:0 2px 8px #0008; }
+  .sw[aria-pressed="true"] { border-color:#fff; transform:scale(1.12); }
+  .mode { display:flex; border-radius:999px; background:#0008; padding:3px; }
+  .mode button { font-size:14px; padding:8px 16px; min-height:40px; background:none; color:var(--ink); }
+  .mode button[aria-pressed="true"] { background:var(--ink); color:#111; }
+</style>
+</head>
+<body>
+<div id="ar"></div>
+
+<div class="panel" id="start">
+  <h1>Pick your<br>colourway</h1>
+  <p>Show the CC27 marker standing up (e.g. on an open laptop screen) and point your camera at it. A shoe appears on the table in front of it. Tap the colours to restyle it.</p>
+  <button id="go">Start camera</button>
+  <p>No marker to hand? Open <a href="marker.html">marker.html</a> on a laptop or second phone and point at the screen.</p>
+  <p id="err" style="color:var(--accent)"></p>
+</div>
+
+<div id="hint">Point at the CC27 marker</div>
+<div class="bar" id="bar">
+  <div class="mode" id="mode" role="group" aria-label="Marker position">
+    <button data-m="upright">Marker upright</button><button data-m="flat">Marker flat</button>
+  </div>
+  <div id="name"></div>
+  <div class="swatches" id="swatches"></div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "./lib/three/three.module.js", "three/addons/": "./lib/three/addons/" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MindARThree } from './lib/mindar/mindar-image-three.prod.js';
+
+/* ===== Settings ===== */
+const MODEL_URL = './models/shoe.glb';  // your shoe; material names must match the "parts" keys below
+const TARGETS_URL = './targets.mind';   // compiled marker
+const MODEL_SIZE = 0.9;                 // shoe length as a fraction of the marker width
+// Colourways: material name -> colour. Add, remove or rename freely.
+const COLOURWAYS = [
+  { name:'Ember', dot:'#ff5a1f', parts:{ upper:'#ff5a1f', band:'#1fd1ff', midsole:'#ffd400', sole:'#f5f5f5', collar:'#1e1e1e', laces:'#fafafa' } },
+  { name:'Volt',  dot:'#d4ff00', parts:{ upper:'#1e1e1e', band:'#d4ff00', midsole:'#d4ff00', sole:'#f5f5f5', collar:'#1e1e1e', laces:'#d4ff00' } },
+  { name:'Cloud', dot:'#f0f0ec', parts:{ upper:'#f0f0ec', band:'#aaaaaa', midsole:'#fafafa', sole:'#3c3c3c', collar:'#c8c8c8', laces:'#fafafa' } },
+  { name:'Ocean', dot:'#143c8c', parts:{ upper:'#143c8c', band:'#ffffff', midsole:'#f0f0f0', sole:'#1fd1ff', collar:'#0a1e50', laces:'#ffffff' } },
+];
+/* ==================== */
+
+const $ = id => document.getElementById(id);
+let renderer, scene, camera, model, materials = {}, current = 0, flash = 0;
+const clock = new THREE.Clock();
+
+function fitModel(obj) {
+  // centre any GLB, sit it on the marker and scale it to MODEL_SIZE
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+  const s = MODEL_SIZE / Math.max(size.x, size.z, 1e-6);
+  obj.scale.setScalar(s);
+  obj.position.set(-c.x * s, -box.min.y * s, -c.z * s);
+  const holder = new THREE.Group(); holder.add(obj); return holder;
+}
+
+function applyColourway(i) {
+  current = i;
+  const cw = COLOURWAYS[i];
+  for (const [part, col] of Object.entries(cw.parts)) materials[part]?.forEach(m => m.color.set(col));
+  $('name').textContent = cw.name;
+  document.querySelectorAll('.sw').forEach((b, j) => b.setAttribute('aria-pressed', j === i));
+  flash = 1; // small "pop" when the colour changes
+}
+
+$('swatches').innerHTML = COLOURWAYS.map((c, i) =>
+  `<button class="sw" data-i="${i}" aria-label="${c.name}" style="background:${c.dot}"></button>`).join('');
+$('swatches').addEventListener('click', e => { const b = e.target.closest('.sw'); if (b) applyColourway(+b.dataset.i); });
+
+/* ---- Hold the shoe in place when the marker is lost ----
+   While the marker is visible, MindAR gives the shoe's pose every frame. When it is lost,
+   we keep the last pose and counter-rotate it with the phone's motion sensors, so the shoe
+   stays put when you turn or tilt the phone. It cannot follow you walking (that needs
+   world tracking), so it drifts if you move a lot; seeing the marker again re-locks it. */
+const holder = new THREE.Group(); holder.matrixAutoUpdate = false; holder.visible = false;
+const lastPose = new THREE.Matrix4();          // last pose seen while tracking (camera space)
+const qAtLast = new THREE.Quaternion();        // phone orientation at that moment
+const qNow = new THREE.Quaternion();
+let tracking = false, seen = false, relock = 1, haveSensor = false;
+let anchor;
+
+// device orientation -> camera orientation (same maths as three.js DeviceOrientationControls)
+const zee = new THREE.Vector3(0, 0, 1), eul = new THREE.Euler(), q0 = new THREE.Quaternion();
+const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+addEventListener('deviceorientation', e => {
+  if (e.alpha == null) return;
+  haveSensor = true;
+  const d = THREE.MathUtils.DEG2RAD;
+  const orient = (screen.orientation?.angle ?? window.orientation ?? 0) * d;
+  eul.set(e.beta * d, e.alpha * d, -e.gamma * d, 'YXZ');
+  qNow.setFromEuler(eul).multiply(q1).multiply(q0.setFromAxisAngle(zee, -orient));
+});
+
+const tmpM = new THREE.Matrix4(), rot = new THREE.Matrix4(), qRel = new THREE.Quaternion();
+const pA = new THREE.Vector3(), qA = new THREE.Quaternion(), sA = new THREE.Vector3();
+const pB = new THREE.Vector3(), qB = new THREE.Quaternion(), sB = new THREE.Vector3();
+
+function updateHolder(dt) {
+  if (!seen) return;
+  if (tracking) {
+    lastPose.copy(anchor.group.matrix);
+    qAtLast.copy(qNow);
+    tmpM.copy(lastPose);
+  } else {
+    // camera rotated by qRel since we last saw the marker: apply the inverse to the shoe
+    qRel.copy(qNow).invert().multiply(qAtLast);
+    tmpM.copy(rot.makeRotationFromQuaternion(qRel)).multiply(lastPose);
+  }
+  if (relock < 1) {
+    // ease from the held pose to the tracked pose instead of snapping
+    relock = Math.min(1, relock + dt / 0.35);
+    holder.matrix.decompose(pA, qA, sA); tmpM.decompose(pB, qB, sB);
+    const k = relock < 1 ? 0.25 : 1;
+    pA.lerp(pB, k); qA.slerp(qB, k); sA.lerp(sB, k);
+    holder.matrix.compose(pA, qA, sA);
+  } else holder.matrix.copy(tmpM);
+  holder.matrixWorldNeedsUpdate = true;
+}
+
+/* ---- Marker flat or upright ----
+   flat: marker lies on the table, shoe stands on top of it (best seen from above).
+   upright: marker stands up (laptop screen, table card, poster), shoe stands on the table
+   in front of it, so looking straight at the marker shows the shoe from the side. */
+let stage, mode = 'upright';
+try { mode = localStorage.getItem('cc27-mode') || 'upright'; } catch (e) {}
+if (location.hash === '#flat' || location.hash === '#upright') mode = location.hash.slice(1);
+function setMode(m) {
+  mode = m;
+  try { localStorage.setItem('cc27-mode', m); } catch (e) {}
+  document.querySelectorAll('#mode button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m));
+  if (!stage) return;
+  if (m === 'flat') { stage.rotation.set(Math.PI / 2, 0, 0); stage.position.set(0, 0, 0); }
+  else { stage.rotation.set(0, 0, 0); stage.position.set(0, -0.55, 0.4); } // marker is 1 unit wide; floor just below its bottom edge
+}
+document.getElementById('mode').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); });
+setMode(mode);
+
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  updateHolder(dt);
+  if (model) {
+    flash = Math.max(0, flash - dt * 3);
+    model.rotation.y = t * 0.5;
+    model.position.y = 0.02 + Math.sin(t * 2) * 0.015 + Math.sin((1 - flash) * Math.PI) * flash * 0.15;
+  }
+  renderer.render(scene, camera);
+}
+
+async function askSensorPermission() {
+  // iPhone needs an explicit OK for motion sensors; must be called straight from the tap
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission)
+      await DeviceOrientationEvent.requestPermission();
+  } catch (e) { console.warn('Motion sensors not allowed', e); }
+}
+
+async function start() {
+  $('go').disabled = true; $('go').textContent = 'Starting…';
+  const mindar = new MindARThree({ container: $('ar'), imageTargetSrc: TARGETS_URL, uiScanning: 'no',
+    filterMinCF: 0.0001, filterBeta: 0.001 });
+  ({ renderer, scene, camera } = mindar);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.5));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.7); sun.position.set(0.5, 1, 1); scene.add(sun);
+
+  anchor = mindar.addAnchor(0);
+  scene.add(holder);
+  stage = new THREE.Group();
+  holder.add(stage);
+  setMode(mode);
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 40),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
+  shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.002; stage.add(shadow);
+
+  const gltf = await new GLTFLoader().loadAsync(MODEL_URL);
+  gltf.scene.traverse(o => { if (o.isMesh) (materials[o.material.name] ??= []).push(o.material); });
+  model = fitModel(gltf.scene); stage.add(model);
+  applyColourway(0); flash = 0;
+
+  anchor.onTargetFound = () => {
+    if (seen) relock = 0;           // coming back from "held": ease in
+    tracking = true; seen = true; holder.visible = true;
+    $('hint').style.display = 'none';
+  };
+  anchor.onTargetLost = () => {
+    tracking = false;
+    $('hint').textContent = haveSensor ? 'Shoe held in place. Point at the marker to re-lock.' : 'Marker lost, point back at it';
+    $('hint').style.display = 'block';
+  };
+
+  await mindar.start();
+  $('start').style.display = 'none';
+  $('hint').style.display = 'block';
+  $('bar').style.display = 'flex';
+  renderer.setAnimationLoop(tick);
+}
+
+$('go').addEventListener('click', () => {
+  const perm = askSensorPermission();   // start the iOS prompt inside the tap
+  perm.then(start).catch(e => {
+    console.error(e);
+    $('err').textContent = 'Could not start: ' + (e.message || e) + '. Check camera permission and that the page is on HTTPS.';
+    $('go').disabled = false; $('go').textContent = 'Try again';
+  });
+});
+window.__poc = { get materials() { return Object.keys(materials); }, get tracking() { return tracking; },
+  get held() { return seen && !tracking && holder.visible; } };
+</script>
+</body>
+</html>
