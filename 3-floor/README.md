@@ -1,5 +1,7 @@
 # 3. Floor: Life-size guide (CC27 WebAR test)
 
+> **Replaced (22 Dec 2026):** game 3 is now the walk-around version in `../3b-walk/`, which uses Google AR on Android. `index.html` here only redirects there, so old links and QR codes still work. This motion-sensor version is kept as `gyro.html`. The model, voice clips and three.js in this folder are still used by `3b-walk/`.
+
 Open the page on a phone and tap Start. Point the phone at the floor and tap: a life-size guide appears about 2 m in front of you. She says "Hello, and welcome to the Coach Conference 2027", then question buttons appear. Tap a question and she answers out loud through the phone speaker, with the words shown at the top.
 
 ## How it works
